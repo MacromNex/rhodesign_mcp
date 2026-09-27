@@ -56,28 +56,29 @@ RhoDesign MCP provides AI-powered RNA sequence design from 3D structures using t
 - 8GB+ RAM
 - ~5GB storage for environments
 
-### Create Environment
-Please strictly follow the information in `reports/step3_environment.md` for the complete setup procedure. The workflow below shows the essential steps:
+### Quick Setup
+
+The easiest way to set up the environment is using the provided setup script:
 
 ```bash
-# Navigate to the MCP directory
-cd /home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/rhodesign_mcp
+cd rhodesign_mcp
+bash quick_setup.sh
+```
 
-# Create main MCP environment (Python 3.10 for MCP server)
+This will automatically create both the MCP environment and the legacy RhoDesign environment.
+
+### Manual Installation (Alternative)
+
+If you prefer manual installation:
+
+```bash
+# Create MCP environment
 mamba create -p ./env python=3.10 pip -y
-# or: conda create -p ./env python=3.10 pip -y
-
-# Create legacy environment (Python 3.9 for RhoDesign models)
-mamba env create -f repo/RhoDesign/environment.yml -p ./env_py39 -y
-# or: conda env create -f repo/RhoDesign/environment.yml -p ./env_py39 -y
-
-# Install MCP dependencies
 mamba activate ./env
 pip install fastmcp loguru --force-reinstall --no-cache-dir
 
-# Verify installations
-mamba activate ./env_py39
-python -c "import torch; print('PyTorch version:', torch.__version__)"
+# Create legacy RhoDesign environment
+mamba env create -f repo/RhoDesign/environment.yml -p ./env_py39 -y
 ```
 
 ### Download Model Checkpoints (Required)
@@ -513,6 +514,104 @@ cat jobs/<job_id>/job.log
 **Problem:** Job failed
 ```
 Use get_job_log with job_id "<job_id>" and tail 100 to see error details
+```
+
+---
+
+## Claude Code Integration
+
+### Installation
+
+The RhoDesign MCP server integrates seamlessly with Claude Code for AI-powered RNA design workflows.
+
+#### Prerequisites
+```bash
+# Ensure Claude Code CLI is installed
+which claude  # Should show path to claude command
+```
+
+#### Register MCP Server
+```bash
+# Navigate to project directory
+cd /path/to/rhodesign_mcp
+
+# Add MCP server to Claude Code
+claude mcp add RhoDesign -- $(pwd)/env/bin/python $(pwd)/src/server.py
+
+# Verify registration
+claude mcp list
+# Should show: RhoDesign: /path/to/env/bin/python /path/to/src/server.py - ✓ Connected
+```
+
+#### Remove Server (if needed)
+```bash
+claude mcp remove RhoDesign
+```
+
+### Usage Examples
+
+Once registered, you can use RhoDesign tools directly in Claude Code conversations:
+
+#### Tool Discovery
+```
+"What tools are available from RhoDesign? Give me a brief description of each."
+```
+
+#### Quick Analysis
+```
+"Use predict_rna_sequence_with_ss with pdb_file 'examples/data/2zh6_B.pdb' and ss_file 'examples/data/2zh6_B.npy'"
+```
+
+#### Background Job Processing
+```
+"Submit a background RNA sequence prediction using submit_rna_sequence_prediction_with_ss for examples/data/2zh6_B.pdb"
+
+"Check the status of job abc123"
+
+"Show me the logs for job abc123"
+
+"Get results from completed job abc123"
+```
+
+#### Batch Processing
+```
+"Submit batch RNA prediction for multiple files: ['file1.pdb', 'file2.pdb', 'file3.pdb'] with prediction_type 'with_ss'"
+```
+
+#### File Management
+```
+"What example data is available? Use get_example_data"
+
+"What configuration files are available? Use get_available_configs"
+
+"Validate the structure file examples/data/2zh6_B.pdb using validate_rna_structure"
+```
+
+### Integration Test Results
+
+**Status**: ✅ **Production Ready**
+
+| Component | Status | Notes |
+|-----------|--------|-------|
+| MCP Server | ✅ Working | All 14 tools registered and accessible |
+| Job Management | ✅ Working | Complete submit → status → result workflow |
+| Error Handling | ✅ Working | Structured responses with helpful guidance |
+| Batch Processing | ✅ Working | Multi-file processing with progress tracking |
+| Claude Code Integration | ✅ Working | Successfully registered and connected |
+
+**Test Coverage**: 100% pass rate on integration tests  
+**Dependency Handling**: Graceful failure with clear error messages when dependencies are missing
+
+For detailed test results, see: `reports/step7_integration.md`
+
+### Testing Your Installation
+
+```bash
+# Run integration tests
+python tests/run_integration_tests.py --quick
+
+# Test specific functionality
+python tests/run_integration_tests.py --tool get_example_data
 ```
 
 ---

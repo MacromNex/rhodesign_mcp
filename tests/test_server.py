@@ -7,18 +7,19 @@ import json
 import sys
 from pathlib import Path
 
-# Add src to path
-sys.path.insert(0, str(Path(__file__).parent / "src"))
+# Add project root and src to path
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 def test_server_import():
     """Test that the server can be imported."""
     try:
         from server import mcp
         print("✅ Server import successful")
-        return True
+        assert mcp is not None
     except Exception as e:
         print(f"❌ Server import failed: {e}")
-        return False
+        raise
 
 def test_job_manager():
     """Test job manager functionality."""
@@ -28,10 +29,10 @@ def test_job_manager():
         # Test listing jobs
         result = job_manager.list_jobs()
         print(f"✅ Job manager working: {result['total']} jobs found")
-        return True
+        assert result["status"] == "success"
     except Exception as e:
         print(f"❌ Job manager failed: {e}")
-        return False
+        raise
 
 def test_available_tools():
     """Test that tools are properly registered."""
@@ -54,31 +55,31 @@ def test_available_tools():
                 tool_count = len(tool_functions)
 
             print(f"✅ Tool manager found with {tool_count} tools registered")
-            return tool_count > 0
+            assert tool_count == 14
         else:
             print("❌ No tool manager found")
-            return False
+            raise AssertionError("No tool manager found")
     except Exception as e:
         print(f"❌ Tool discovery failed: {e}")
-        return False
+        raise
 
 def test_example_data():
     """Test example data detection."""
     try:
         # Test by checking the directory directly
         from pathlib import Path
-        examples_dir = Path(__file__).parent / "examples" / "data"
+        examples_dir = PROJECT_ROOT / "examples" / "data"
 
         if examples_dir.exists():
             files = list(examples_dir.iterdir())
             print(f"✅ Found {len(files)} example files in {examples_dir}")
-            return True
+            assert files
         else:
             print(f"⚠️  No example directory found at {examples_dir}")
-            return False
+            raise AssertionError(f"No example directory found at {examples_dir}")
     except Exception as e:
         print(f"❌ Example data test failed: {e}")
-        return False
+        raise
 
 def main():
     """Run all tests."""
@@ -97,8 +98,8 @@ def main():
 
     for test in tests:
         try:
-            if test():
-                passed += 1
+            test()
+            passed += 1
         except Exception as e:
             print(f"❌ Test {test.__name__} crashed: {e}")
         print()

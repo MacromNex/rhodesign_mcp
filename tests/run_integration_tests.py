@@ -18,6 +18,7 @@ Usage:
 """
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -46,6 +47,11 @@ except ImportError as e:
     print(f"❌ Failed to import MCP server modules: {e}")
     print("Make sure you're running from the project root directory")
     sys.exit(1)
+
+
+def tool_fn(tool):
+    """Unwrap a FastMCP FunctionTool for direct in-process tests."""
+    return getattr(tool, "fn", tool)
 
 
 class MCPTestRunner:
@@ -146,7 +152,7 @@ class MCPTestRunner:
         # Test get_example_data
         total_tests += 1
         try:
-            result = get_example_data()
+            result = tool_fn(get_example_data)()
             if isinstance(result, dict) and result.get("status") == "success":
                 self.record_test("get_example_data", "passed", result)
                 success_count += 1
@@ -158,7 +164,7 @@ class MCPTestRunner:
         # Test get_available_configs
         total_tests += 1
         try:
-            result = get_available_configs()
+            result = tool_fn(get_available_configs)()
             if isinstance(result, dict) and result.get("status") == "success":
                 self.record_test("get_available_configs", "passed", result)
                 success_count += 1
@@ -171,16 +177,19 @@ class MCPTestRunner:
         total_tests += 1
         try:
             pdb_file = str(self.test_data_dir / "2zh6_B.pdb")
-            result = validate_rna_structure(pdb_file)
-            self.record_test("validate_rna_structure_valid", "passed", result)
-            success_count += 1
+            result = tool_fn(validate_rna_structure)(pdb_file)
+            if result.get("status") == "success" and result.get("valid") is True:
+                self.record_test("validate_rna_structure_valid", "passed", result)
+                success_count += 1
+            else:
+                self.record_test("validate_rna_structure_valid", "blocked", result)
         except Exception as e:
             self.record_test("validate_rna_structure_valid", "failed", error=str(e))
 
         # Test validate_rna_structure with invalid file (should handle gracefully)
         total_tests += 1
         try:
-            result = validate_rna_structure("/nonexistent.pdb")
+            result = tool_fn(validate_rna_structure)("/nonexistent.pdb")
             if isinstance(result, dict) and result.get("status") == "error":
                 self.record_test("validate_rna_structure_invalid", "passed", result)
                 success_count += 1
@@ -202,7 +211,7 @@ class MCPTestRunner:
         # Test list_jobs (should work even if empty)
         total_tests += 1
         try:
-            result = list_jobs()
+            result = tool_fn(list_jobs)()
             if isinstance(result, dict) and "jobs" in result:
                 self.record_test("list_jobs_empty", "passed", result)
                 success_count += 1
@@ -214,7 +223,7 @@ class MCPTestRunner:
         # Test get_job_status with invalid job ID (should handle gracefully)
         total_tests += 1
         try:
-            result = get_job_status("invalid_job_123")
+            result = tool_fn(get_job_status)("invalid_job_123")
             if isinstance(result, dict) and result.get("status") == "error":
                 self.record_test("get_job_status_invalid", "passed", result)
                 success_count += 1
@@ -238,7 +247,7 @@ class MCPTestRunner:
         # Test predict_rna_sequence_with_ss
         total_tests += 1
         try:
-            result = predict_rna_sequence_with_ss(
+            result = tool_fn(predict_rna_sequence_with_ss)(
                 pdb_file=pdb_file,
                 ss_file=ss_file
             )
@@ -248,10 +257,7 @@ class MCPTestRunner:
                     self.record_test("predict_rna_sequence_with_ss", "passed", result)
                     success_count += 1
                 elif result.get("status") == "error":
-                    # Expected if dependencies missing
-                    self.record_test("predict_rna_sequence_with_ss", "dependency_error", result)
-                    self.log(f"Dependency issue (expected): {result.get('error', 'Unknown')}")
-                    success_count += 1  # Count as success for dependency errors
+                    self.record_test("predict_rna_sequence_with_ss", "failed", result)
                 else:
                     self.record_test("predict_rna_sequence_with_ss", "failed", result)
             else:
@@ -262,17 +268,14 @@ class MCPTestRunner:
         # Test predict_rna_sequence_no_ss
         total_tests += 1
         try:
-            result = predict_rna_sequence_no_ss(pdb_file=pdb_file)
+            result = tool_fn(predict_rna_sequence_no_ss)(pdb_file=pdb_file)
 
             if isinstance(result, dict):
                 if result.get("status") == "success":
                     self.record_test("predict_rna_sequence_no_ss", "passed", result)
                     success_count += 1
                 elif result.get("status") == "error":
-                    # Expected if dependencies missing
-                    self.record_test("predict_rna_sequence_no_ss", "dependency_error", result)
-                    self.log(f"Dependency issue (expected): {result.get('error', 'Unknown')}")
-                    success_count += 1  # Count as success for dependency errors
+                    self.record_test("predict_rna_sequence_no_ss", "failed", result)
                 else:
                     self.record_test("predict_rna_sequence_no_ss", "failed", result)
             else:
@@ -283,7 +286,7 @@ class MCPTestRunner:
         # Test with invalid file (should handle gracefully)
         total_tests += 1
         try:
-            result = predict_rna_sequence_with_ss(
+            result = tool_fn(predict_rna_sequence_with_ss)(
                 pdb_file="/nonexistent.pdb",
                 ss_file=ss_file
             )
@@ -296,7 +299,7 @@ class MCPTestRunner:
         except Exception as e:
             self.record_test("predict_with_invalid_file", "failed", error=str(e))
 
-        return success_count >= total_tests * 0.8  # 80% pass rate acceptable
+        return success_count == total_tests
 
     def test_submit_api_workflow(self) -> bool:
         """Test complete submit API workflow: submit -> status -> result."""
@@ -308,7 +311,7 @@ class MCPTestRunner:
         try:
             # 1. Submit job
             self.log("  Submitting job...")
-            result = submit_rna_sequence_prediction_with_ss(
+            result = tool_fn(submit_rna_sequence_prediction_with_ss)(
                 pdb_file=pdb_file,
                 ss_file=ss_file,
                 job_name="integration_test"
@@ -332,7 +335,7 @@ class MCPTestRunner:
             self.log("  Checking job status...")
             time.sleep(1)  # Give job a moment to start
 
-            status_result = get_job_status(job_id)
+            status_result = tool_fn(get_job_status)(job_id)
 
             if not isinstance(status_result, dict) or "status" not in status_result:
                 self.record_test("submit_workflow", "failed",
@@ -344,18 +347,18 @@ class MCPTestRunner:
 
             # 3. Wait a bit and check again (job may complete quickly or fail due to dependencies)
             time.sleep(2)
-            final_status = get_job_status(job_id)
+            final_status = tool_fn(get_job_status)(job_id)
             final_job_status = final_status.get("status")
 
             self.log(f"  Final job status: {final_job_status}")
 
             # 4. Test get_job_log regardless of status
-            log_result = get_job_log(job_id, tail=20)
+            log_result = tool_fn(get_job_log)(job_id, tail=20)
 
             # 5. If job completed successfully, try to get results
             result_data = None
             if final_job_status == "completed":
-                result_data = get_job_result(job_id)
+                result_data = tool_fn(get_job_result)(job_id)
 
             self.record_test("submit_workflow", "passed", {
                 "submit": result,
@@ -380,7 +383,7 @@ class MCPTestRunner:
             ss_file = str(self.test_data_dir / "2zh6_B.npy")
 
             # Test batch submission
-            result = submit_batch_rna_prediction(
+            result = tool_fn(submit_batch_rna_prediction)(
                 input_files=[pdb_file],
                 prediction_type="with_ss",
                 ss_files=[ss_file],
@@ -418,7 +421,7 @@ class MCPTestRunner:
         """Generate comprehensive test report."""
         total = len(self.results["tests"])
         passed = sum(1 for t in self.results["tests"].values()
-                    if t.get("status") in ["passed", "dependency_error"])
+                    if t.get("status") == "passed")
         failed = total - passed
 
         self.results["summary"] = {
@@ -427,7 +430,9 @@ class MCPTestRunner:
             "failed": failed,
             "pass_rate": f"{passed/total*100:.1f}%" if total > 0 else "0%",
             "issues_found": len(self.issues),
-            "production_ready": failed == 0 and len([i for i in self.issues if i.get("severity") == "critical"]) == 0
+            "test_scope_passed": failed == 0 and len([i for i in self.issues if i.get("severity") == "critical"]) == 0,
+            "production_ready": False,
+            "production_ready_reason": "limited quick/integration scope; real model and full acceptance are separate"
         }
 
         self.results["issues"] = self.issues
@@ -474,7 +479,12 @@ class MCPTestRunner:
         report = self.generate_report()
 
         # Save to file
-        report_file = Path("reports/step7_integration_test_results.json")
+        report_file = Path(
+            os.environ.get(
+                "RHO_DESIGN_TEST_REPORT",
+                "reports/step7_integration_test_results.json",
+            )
+        )
         report_file.parent.mkdir(exist_ok=True)
         report_file.write_text(report)
 
@@ -487,10 +497,10 @@ class MCPTestRunner:
         self.log(f"  Failed: {summary['failed']}")
         self.log(f"  Pass Rate: {summary['pass_rate']}")
         self.log(f"  Issues Found: {summary['issues_found']}")
-        self.log(f"  Production Ready: {'✅ Yes' if summary['production_ready'] else '❌ No'}")
+        self.log(f"  Test Scope Passed: {'✅ Yes' if summary['test_scope_passed'] else '❌ No'}")
         self.log(f"\nDetailed report saved to: {report_file}")
 
-        return summary['production_ready']
+        return summary['test_scope_passed']
 
     def test_specific_tool(self, tool_name: str):
         """Test a specific tool."""
@@ -511,8 +521,11 @@ class MCPTestRunner:
             else:
                 result = {"status": "error", "error": f"Unknown tool: {tool_name}"}
 
-            self.record_test(f"specific_tool_{tool_name}", "passed", result)
-            self.log(f"Result: {json.dumps(result, indent=2)}")
+            if result.get("status") == "error":
+                self.record_test(f"specific_tool_{tool_name}", "failed", result)
+            else:
+                self.record_test(f"specific_tool_{tool_name}", "passed", result)
+            self.log(f"Result: {json.dumps(result, indent=2, default=str)}")
 
         except Exception as e:
             self.record_test(f"specific_tool_{tool_name}", "failed", error=str(e))

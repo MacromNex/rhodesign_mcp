@@ -600,7 +600,10 @@ def get_available_configs() -> dict:
                 configs.append({
                     "name": config_file.name,
                     "path": str(config_file),
-                    "description": config_data.get("description", "No description"),
+                    "description": config_data.get(
+                        "description",
+                        config_data.get("_description", "No description"),
+                    ),
                     "model_type": config_data.get("model", {}).get("type", "unknown")
                 })
             except Exception as e:

@@ -295,6 +295,18 @@ def test_integration_runner_unwraps_fastmcp_function_tools():
     assert result["total_files"] == 3
 
 
+def test_config_utility_reports_embedded_descriptions():
+    from server import get_available_configs
+
+    result = get_available_configs.fn()
+    assert result["status"] == "success"
+    assert len(result["configurations"]) == 4
+    assert all(
+        config.get("description") and config["description"] != "No description"
+        for config in result["configurations"]
+    )
+
+
 def test_failed_tool_error_includes_dependency_message():
     from server import predict_rna_sequence_no_ss
 

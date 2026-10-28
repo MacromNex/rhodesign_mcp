@@ -6,10 +6,14 @@
     "checkpoint": "checkpoint/no_ss_apexp_best.pth",
     "type": "no_secondary_structure",
     "args": {
-      "encoder_layers": 8,
-      "encoder_attention_heads": 8,
+      "encoder_layers": 3,
+      "encoder_attention_heads": 4,
       "encoder_embed_dim": 512,
-      "encoder_ffn_embed_dim": 2048,
+      "encoder_ffn_embed_dim": 512,
+      "decoder_layers": 3,
+      "decoder_attention_heads": 4,
+      "decoder_embed_dim": 512,
+      "decoder_ffn_embed_dim": 512,
       "activation_fn": "gelu",
       "dropout": 0.1,
       "attention_dropout": 0.1,
@@ -19,7 +23,7 @@
   },
 
   "inference": {
-    "device": -1,
+    "device": 0,
     "temperature": 1.0,
     "random_seed": 1,
     "max_sequence_length": 1000

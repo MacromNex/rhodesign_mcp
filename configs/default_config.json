@@ -36,7 +36,7 @@
   },
 
   "default_inference": {
-    "device": -1,
+    "device": 0,
     "temperature": 1.0,
     "random_seed": 1,
     "max_sequence_length": 1000
@@ -54,7 +54,7 @@
     "validate_input_files": true,
     "validate_sequences": true,
     "check_gpu_memory": true,
-    "warn_on_cpu_usage": true
+    "reject_cpu_usage": true
   },
 
   "logging": {

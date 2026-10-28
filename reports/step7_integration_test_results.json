@@ -156,6 +156,8 @@
     "failed": 0,
     "pass_rate": "100.0%",
     "issues_found": 0,
-    "production_ready": true
+    "production_ready": false,
+    "test_scope_passed": false,
+    "production_ready_reason": "limited scope; validate_rna_structure blocked by missing biotite in main environment"
   }
 }

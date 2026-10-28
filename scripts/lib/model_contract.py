@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
 from typing import Any
 
 
@@ -59,6 +61,15 @@ def resolve_cuda_device(
             f"CUDA device {device_id} is unavailable; detected {device_count} device(s)"
         )
     return f"cuda:{device_id}"
+
+
+def upstream_source_path(project_root: Path) -> Path:
+    """Resolve the pinned upstream source without relying on the caller's cwd."""
+    configured = os.environ.get("RHO_DESIGN_REPO")
+    if configured:
+        root = Path(configured)
+        return root / "src" if (root / "src").is_dir() else root
+    return project_root / "repo" / "RhoDesign" / "src"
 
 
 def run_model_sample(

@@ -56,6 +56,14 @@ def test_model_scripts_use_pinned_upstream_sample_api():
         assert "run_model_sample" in _function_calls(path), path
 
 
+def test_model_scripts_add_pinned_upstream_source_before_imports():
+    for path in _model_script_paths():
+        text = path.read_text()
+        assert "upstream_source_path" in text, path
+    helper = (SCRIPTS_DIR / "lib" / "model_contract.py").read_text()
+    assert "RHO_DESIGN_REPO" in helper
+
+
 def test_model_args_match_upstream_constructor_contract():
     from lib.model_contract import ModelArgs
 
@@ -311,6 +319,9 @@ def test_quick_setup_pins_compatible_mcp_versions():
     text = (PROJECT_ROOT / "quick_setup.sh").read_text()
     assert "fastmcp==2.14.1" in text
     assert "mcp==1.30.0" in text
+    assert "data.pyg.org/whl/torch-1.12.1+cu113.html" in text
+    assert "torch-scatter==2.1.0" in text
+    assert "grep -vE 'torch-(cluster|scatter|sparse|spline-conv)'" in text
 
 
 def test_quick_setup_provisions_upstream_and_model_env(tmp_path):

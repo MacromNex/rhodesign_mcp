@@ -33,17 +33,22 @@ if [ ! -d repo/RhoDesign/.git ]; then
 fi
 
 if command -v mamba >/dev/null 2>&1; then
-  mamba env create -f repo/RhoDesign/environment.yml -p ./env_py39 -y
+  grep -vE 'torch-(cluster|scatter|sparse|spline-conv)' \
+    repo/RhoDesign/environment.yml > repo/RhoDesign/environment.mcp.yml
+  mamba env create -f repo/RhoDesign/environment.mcp.yml -p ./env_py39 -y
 elif command -v conda >/dev/null 2>&1; then
-  conda env create -f repo/RhoDesign/environment.yml -p ./env_py39 -y
+  grep -vE 'torch-(cluster|scatter|sparse|spline-conv)' \
+    repo/RhoDesign/environment.yml > repo/RhoDesign/environment.mcp.yml
+  conda env create -f repo/RhoDesign/environment.mcp.yml -p ./env_py39 -y
 else
   echo "mamba or conda is required to create env_py39" >&2
   exit 1
 fi
 
 ./env_py39/bin/python -m pip install \
-  "torch-scatter==2.1.2" "torch-sparse==0.6.18" \
-  "torch-cluster==1.6.3" "torch-spline-conv==1.2.2"
+  --find-links "https://data.pyg.org/whl/torch-1.12.1+cu113.html" \
+  "torch-scatter==2.1.0" "torch-sparse==0.6.16" \
+  "torch-cluster==1.6.0" "torch-spline-conv==1.2.1"
 
 echo ""
 echo "[Step 4/4] Running setup command..."

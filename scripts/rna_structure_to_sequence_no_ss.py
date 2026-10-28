@@ -32,7 +32,7 @@ try:
     from lib.io import save_fasta, save_json
     from lib.utils import set_random_seeds, seq_recovery_rate, SimpleAlphabet
     from lib.structure import load_structure_and_coords, validate_structure_data
-    from lib.model_contract import ModelArgs, load_checkpoint, resolve_cuda_device, run_model_sample
+    from lib.model_contract import ModelArgs, load_checkpoint, resolve_cuda_device, run_model_sample, upstream_source_path
     from lib.config import build_effective_config
 except ImportError:
     # Fallback for running directly
@@ -41,7 +41,7 @@ except ImportError:
     save_fasta, save_json = rna_io.save_fasta, rna_io.save_json
     from utils import set_random_seeds, seq_recovery_rate, SimpleAlphabet
     from structure import load_structure_and_coords, validate_structure_data
-    from model_contract import ModelArgs, load_checkpoint, resolve_cuda_device, run_model_sample
+    from model_contract import ModelArgs, load_checkpoint, resolve_cuda_device, run_model_sample, upstream_source_path
     from config import build_effective_config
 
 # ==============================================================================
@@ -120,7 +120,7 @@ def run_structure_to_sequence_no_ss(
 
     try:
         # Import RhoDesign modules (lazy loading)
-        repo_path = Path(__file__).parent.parent / "repo" / "RhoDesign" / "src"
+        repo_path = upstream_source_path(Path(__file__).parent.parent)
         if str(repo_path) not in sys.path:
             sys.path.insert(0, str(repo_path))
 

@@ -4,6 +4,7 @@ import uuid
 import json
 import subprocess
 import threading
+import re
 from pathlib import Path
 from datetime import datetime
 from typing import Optional, Dict, Any, List
@@ -22,12 +23,23 @@ class JobStatus(Enum):
     CANCELLED = "cancelled"
 
 
+_JOB_ID_RE = re.compile(r"^[0-9a-f]{8}$")
+
+
+def validate_job_id(job_id: str) -> str:
+    """Return a valid generated job ID or raise without touching the filesystem."""
+    if not isinstance(job_id, str) or not _JOB_ID_RE.fullmatch(job_id):
+        raise ValueError("invalid job_id: expected eight lowercase hexadecimal characters")
+    return job_id
+
+
 class JobManager:
     """Manages asynchronous job execution."""
 
-    def __init__(self, jobs_dir: Path = None):
+    def __init__(self, jobs_dir: Path = None, python_path: Optional[Path] = None):
         self.jobs_dir = jobs_dir or Path(__file__).parent.parent.parent / "jobs"
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
+        self.python_path = python_path or Path(__file__).parent.parent.parent / "env_py39" / "bin" / "python"
         self._running_jobs: Dict[str, subprocess.Popen] = {}
         self._job_threads: Dict[str, threading.Thread] = {}
 
@@ -35,7 +47,10 @@ class JobManager:
         self,
         script_path: str,
         args: Dict[str, Any],
-        job_name: str = None
+        job_name: str = None,
+        expected_artifacts: Optional[List[str]] = None,
+        extra_args: Optional[List[str]] = None,
+        artifact_paths: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """Submit a new job for background execution.
 
@@ -50,24 +65,45 @@ class JobManager:
         job_id = str(uuid.uuid4())[:8]
         job_dir = self.jobs_dir / job_id
         job_dir.mkdir(parents=True, exist_ok=True)
+        resolved_args = self._resolve_value(args, job_id, job_dir)
+        resolved_extra_args = [
+            self._resolve_value(value, job_id, job_dir) for value in (extra_args or [])
+        ]
+        resolved_artifact_paths = [
+            str(self._resolve_value(value, job_id, job_dir))
+            for value in (artifact_paths or [])
+        ]
+        archived_names = [
+            Path(path).name for path in resolved_artifact_paths
+        ] or [Path(name).name for name in (expected_artifacts or [])]
 
         # Save job metadata
         metadata = {
             "job_id": job_id,
             "job_name": job_name or f"job_{job_id}",
             "script": script_path,
-            "args": args,
+            "args": resolved_args,
             "status": JobStatus.PENDING.value,
             "submitted_at": datetime.now().isoformat(),
             "started_at": None,
             "completed_at": None,
-            "error": None
+            "error": None,
+            "expected_artifacts": archived_names,
+            "artifact_paths": resolved_artifact_paths,
         }
 
         self._save_metadata(job_id, metadata)
 
         # Start job in background
-        self._start_job(job_id, script_path, args, job_dir)
+        self._start_job(
+            job_id,
+            script_path,
+            resolved_args,
+            job_dir,
+            archived_names,
+            resolved_extra_args,
+            resolved_artifact_paths,
+        )
 
         return {
             "status": "submitted",
@@ -75,7 +111,38 @@ class JobManager:
             "message": f"Job submitted. Use get_job_status('{job_id}') to check progress."
         }
 
-    def _start_job(self, job_id: str, script_path: str, args: Dict, job_dir: Path):
+    @staticmethod
+    def _resolve_value(value: Any, job_id: str, job_dir: Path) -> Any:
+        if isinstance(value, str):
+            return value.replace("{job_id}", job_id).replace("{job_dir}", str(job_dir))
+        if isinstance(value, dict):
+            return {
+                key: JobManager._resolve_value(item, job_id, job_dir)
+                for key, item in value.items()
+            }
+        if isinstance(value, list):
+            return [
+                JobManager._resolve_value(item, job_id, job_dir) for item in value
+            ]
+        return value
+
+    @staticmethod
+    def output_path(output_dir: Optional[str], suffix: str) -> str:
+        """Return a placeholder path that submit_job resolves after allocating a job."""
+        if output_dir:
+            return str(Path(output_dir) / f"result{suffix}")
+        return "{job_dir}/result" + suffix
+
+    def _start_job(
+        self,
+        job_id: str,
+        script_path: str,
+        args: Dict,
+        job_dir: Path,
+        expected_artifacts: List[str],
+        extra_args: List[str],
+        artifact_paths: List[str],
+    ):
         """Start job execution in background thread."""
         def run_job():
             metadata = self._load_metadata(job_id)
@@ -91,26 +158,23 @@ class JobManager:
                     project_root = Path(__file__).parent.parent.parent
                     resolved_script_path = str(project_root / resolved_script_path)
 
-                # Build command - use the env_py39 with Python 3.9 and RhoDesign dependencies
-                env_path = Path(__file__).parent.parent.parent / "env_py39"
-                python_path = env_path / "bin" / "python"
+                # Build command with the configured model interpreter.
+                python_path = self.python_path
+                if not python_path.is_file():
+                    raise FileNotFoundError(
+                        f"RhoDesign model interpreter not found: {python_path}. "
+                        "Run quick_setup.sh or set the model environment path."
+                    )
 
                 cmd = [str(python_path), resolved_script_path]
+                cmd.extend(extra_args)
 
                 # Convert args to command line arguments
                 for key, value in args.items():
                     if value is not None:
                         # Handle different argument formats
-                        if key == "output_dir":
-                            # Ensure output goes to job directory
-                            output_path = job_dir / "output"
-                            output_path.mkdir(exist_ok=True)
-                            cmd.extend([f"--{key}", str(output_path)])
-                        elif key == "output_file":
-                            # Set output file in job directory
-                            if not value:
-                                value = str(job_dir / "result.json")
-                            cmd.extend([f"--{key}", str(value)])
+                        if key == "output":
+                            cmd.extend(["--output", str(value)])
                         else:
                             cmd.extend([f"--{key}", str(value)])
 
@@ -139,10 +203,26 @@ class JobManager:
                     # Wait for completion
                     return_code = process.wait()
 
-                # Update status based on return code
                 if return_code == 0:
-                    metadata["status"] = JobStatus.COMPLETED.value
-                    logger.info(f"Job {job_id} completed successfully")
+                    missing = [
+                        path
+                        for path in artifact_paths
+                        if not Path(path).is_file() or Path(path).stat().st_size == 0
+                    ]
+                    if missing:
+                        metadata["status"] = JobStatus.FAILED.value
+                        metadata["error"] = (
+                            "required artifact missing or empty: " + ", ".join(missing)
+                        )
+                        logger.error(f"Job {job_id}: {metadata['error']}")
+                    else:
+                        for path in artifact_paths:
+                            source = Path(path)
+                            destination = job_dir / source.name
+                            if source.resolve() != destination.resolve():
+                                shutil.copy2(source, destination)
+                        metadata["status"] = JobStatus.COMPLETED.value
+                        logger.info(f"Job {job_id} completed successfully")
                 else:
                     metadata["status"] = JobStatus.FAILED.value
                     metadata["error"] = f"Process exited with code {return_code}"
@@ -151,6 +231,8 @@ class JobManager:
             except Exception as e:
                 metadata["status"] = JobStatus.FAILED.value
                 metadata["error"] = str(e)
+                log_path = job_dir / "job.log"
+                log_path.write_text(f"{type(e).__name__}: {e}\n", encoding="utf-8")
                 logger.error(f"Job {job_id} failed: {e}")
 
             finally:
@@ -166,6 +248,10 @@ class JobManager:
 
     def get_job_status(self, job_id: str) -> Dict[str, Any]:
         """Get status of a submitted job."""
+        try:
+            validate_job_id(job_id)
+        except ValueError as e:
+            return {"status": "error", "error": str(e)}
         metadata = self._load_metadata(job_id)
         if not metadata:
             return {"status": "error", "error": f"Job {job_id} not found"}
@@ -186,6 +272,10 @@ class JobManager:
 
     def get_job_result(self, job_id: str) -> Dict[str, Any]:
         """Get results of a completed job."""
+        try:
+            validate_job_id(job_id)
+        except ValueError as e:
+            return {"status": "error", "error": str(e)}
         metadata = self._load_metadata(job_id)
         if not metadata:
             return {"status": "error", "error": f"Job {job_id} not found"}
@@ -196,38 +286,40 @@ class JobManager:
                 "error": f"Job not completed. Current status: {metadata['status']}"
             }
 
-        # Look for output files in job directory
         job_dir = self.jobs_dir / job_id
-
-        # Try different possible output files
-        result_files = [
-            job_dir / "result.json",
-            job_dir / "output.json",
-            job_dir / "output" / "result.json"
+        expected = [
+            Path(name).name
+            for name in (metadata.get("expected_artifacts") or ["result.json"])
+            if Path(name).suffix.lower() == ".json"
         ]
-
-        for result_file in result_files:
-            if result_file.exists():
-                try:
-                    with open(result_file) as f:
-                        result = json.load(f)
-                    return {"status": "success", "result": result}
-                except Exception as e:
-                    logger.error(f"Failed to load result file {result_file}: {e}")
-
-        # If no result file, return success with basic info
+        if not expected:
+            return {"status": "error", "error": "no JSON result artifact is expected"}
+        for artifact_name in expected:
+            result_file = job_dir / artifact_name
+            if not result_file.is_file() or result_file.stat().st_size == 0:
+                continue
+            try:
+                with result_file.open(encoding="utf-8") as handle:
+                    payload = json.load(handle)
+                return {"status": "success", "result": payload}
+            except (json.JSONDecodeError, OSError) as exc:
+                return {
+                    "status": "error",
+                    "error": f"invalid artifact {artifact_name}: {exc}",
+                }
         return {
-            "status": "success",
-            "result": {
-                "message": "Job completed successfully",
-                "job_id": job_id,
-                "output_dir": str(job_dir),
-                "log_file": str(job_dir / "job.log")
-            }
+            "status": "error",
+            "error": f"required artifact missing or empty: {', '.join(expected)}",
         }
 
     def get_job_log(self, job_id: str, tail: int = 50) -> Dict[str, Any]:
         """Get log output from a job."""
+        try:
+            validate_job_id(job_id)
+        except ValueError as e:
+            return {"status": "error", "error": str(e)}
+        if not isinstance(tail, int) or isinstance(tail, bool) or tail < 0:
+            return {"status": "error", "error": "tail must be a non-negative integer"}
         job_dir = self.jobs_dir / job_id
         log_file = job_dir / "job.log"
 
@@ -254,6 +346,10 @@ class JobManager:
 
     def cancel_job(self, job_id: str) -> Dict[str, Any]:
         """Cancel a running job."""
+        try:
+            validate_job_id(job_id)
+        except ValueError as e:
+            return {"status": "error", "error": str(e)}
         # Check if job is running
         if job_id in self._running_jobs:
             process = self._running_jobs[job_id]
@@ -347,6 +443,7 @@ class JobManager:
 
     def _save_metadata(self, job_id: str, metadata: Dict):
         """Save job metadata to disk."""
+        validate_job_id(job_id)
         meta_file = self.jobs_dir / job_id / "metadata.json"
         meta_file.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -357,6 +454,10 @@ class JobManager:
 
     def _load_metadata(self, job_id: str) -> Optional[Dict]:
         """Load job metadata from disk."""
+        try:
+            validate_job_id(job_id)
+        except ValueError:
+            return None
         meta_file = self.jobs_dir / job_id / "metadata.json"
         if meta_file.exists():
             try:

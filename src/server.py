@@ -110,7 +110,7 @@ def predict_rna_sequence_with_ss(
     pdb_file: str,
     ss_file: str,
     output_file: Optional[str] = None,
-    device: int = -1,
+    device: int = 0,
     temperature: float = 1.0
 ) -> dict:
     """
@@ -123,7 +123,7 @@ def predict_rna_sequence_with_ss(
         pdb_file: Path to PDB file containing 3D RNA structure
         ss_file: Path to .npy file containing secondary structure contact map
         output_file: Optional path to save results as FASTA
-        device: Device for computation (-1 for CPU, 0+ for GPU)
+        device: CUDA device ID (CPU inference is unsupported)
         temperature: Sampling temperature for sequence generation
 
     Returns:
@@ -168,7 +168,7 @@ def predict_rna_sequence_with_ss(
 def predict_rna_sequence_no_ss(
     pdb_file: str,
     output_file: Optional[str] = None,
-    device: int = -1,
+    device: int = 0,
     temperature: float = 1.0
 ) -> dict:
     """
@@ -180,7 +180,7 @@ def predict_rna_sequence_no_ss(
     Args:
         pdb_file: Path to PDB file containing 3D RNA structure
         output_file: Optional path to save results as FASTA
-        device: Device for computation (-1 for CPU, 0+ for GPU)
+        device: CUDA device ID (CPU inference is unsupported)
         temperature: Sampling temperature for sequence generation
 
     Returns:
@@ -229,7 +229,7 @@ def submit_rna_sequence_prediction_with_ss(
     pdb_file: str,
     ss_file: str,
     output_dir: Optional[str] = None,
-    device: int = -1,
+    device: int = 0,
     temperature: float = 1.0,
     job_name: Optional[str] = None
 ) -> dict:
@@ -243,7 +243,7 @@ def submit_rna_sequence_prediction_with_ss(
         pdb_file: Path to PDB file containing 3D RNA structure
         ss_file: Path to .npy file containing secondary structure contact map
         output_dir: Directory to save outputs
-        device: Device for computation (-1 for CPU, 0+ for GPU)
+        device: CUDA device ID (CPU inference is unsupported)
         temperature: Sampling temperature for sequence generation
         job_name: Optional name for the job (for easier tracking)
 
@@ -255,16 +255,19 @@ def submit_rna_sequence_prediction_with_ss(
     """
     script_path = "scripts/rna_structure_to_sequence_with_ss.py"
 
+    output_path = job_manager.output_path(output_dir, ".fasta")
     return job_manager.submit_job(
         script_path=script_path,
         args={
             "pdb": pdb_file,
             "ss": ss_file,
-            "output_dir": output_dir,
+            "output": output_path,
             "device": device,
             "temperature": temperature
         },
-        job_name=job_name or f"rna_predict_with_ss_{Path(pdb_file).stem}"
+        job_name=job_name or f"rna_predict_with_ss_{Path(pdb_file).stem}",
+        expected_artifacts=["result.fasta", "result.json"],
+        artifact_paths=[output_path, str(Path(output_path).with_suffix(".json"))],
     )
 
 
@@ -272,7 +275,7 @@ def submit_rna_sequence_prediction_with_ss(
 def submit_rna_sequence_prediction_no_ss(
     pdb_file: str,
     output_dir: Optional[str] = None,
-    device: int = -1,
+    device: int = 0,
     temperature: float = 1.0,
     job_name: Optional[str] = None
 ) -> dict:
@@ -285,7 +288,7 @@ def submit_rna_sequence_prediction_no_ss(
     Args:
         pdb_file: Path to PDB file containing 3D RNA structure
         output_dir: Directory to save outputs
-        device: Device for computation (-1 for CPU, 0+ for GPU)
+        device: CUDA device ID (CPU inference is unsupported)
         temperature: Sampling temperature for sequence generation
         job_name: Optional name for the job
 
@@ -294,15 +297,18 @@ def submit_rna_sequence_prediction_no_ss(
     """
     script_path = "scripts/rna_structure_to_sequence_no_ss.py"
 
+    output_path = job_manager.output_path(output_dir, ".fasta")
     return job_manager.submit_job(
         script_path=script_path,
         args={
             "pdb": pdb_file,
-            "output_dir": output_dir,
+            "output": output_path,
             "device": device,
             "temperature": temperature
         },
-        job_name=job_name or f"rna_predict_no_ss_{Path(pdb_file).stem}"
+        job_name=job_name or f"rna_predict_no_ss_{Path(pdb_file).stem}",
+        expected_artifacts=["result.fasta", "result.json"],
+        artifact_paths=[output_path, str(Path(output_path).with_suffix(".json"))],
     )
 
 
@@ -312,7 +318,7 @@ def submit_rna_batch_evaluation(
     ss_dir: str,
     output_dir: Optional[str] = None,
     max_files: Optional[int] = None,
-    device: int = -1,
+    device: int = 0,
     job_name: Optional[str] = None
 ) -> dict:
     """
@@ -326,7 +332,7 @@ def submit_rna_batch_evaluation(
         ss_dir: Directory containing secondary structure files (.npy)
         output_dir: Directory to save outputs
         max_files: Maximum number of files to process (optional)
-        device: Device for computation (-1 for CPU, 0+ for GPU)
+        device: CUDA device ID (CPU inference is unsupported)
         job_name: Optional name for the job
 
     Returns:
@@ -334,16 +340,19 @@ def submit_rna_batch_evaluation(
     """
     script_path = "scripts/rna_batch_evaluation.py"
 
+    output_path = job_manager.output_path(output_dir, ".json")
     return job_manager.submit_job(
         script_path=script_path,
         args={
             "test_dir": test_dir,
             "ss_dir": ss_dir,
-            "output_dir": output_dir,
+            "output": output_path,
             "max_files": max_files,
             "device": device
         },
-        job_name=job_name or f"batch_eval_{Path(test_dir).name}"
+        job_name=job_name or f"batch_eval_{Path(test_dir).name}",
+        expected_artifacts=["result.json"],
+        artifact_paths=[output_path],
     )
 
 
@@ -357,7 +366,7 @@ def submit_batch_rna_prediction(
     prediction_type: str = "with_ss",
     ss_files: Optional[List[str]] = None,
     output_dir: Optional[str] = None,
-    device: int = -1,
+    device: int = 0,
     temperature: float = 1.0,
     job_name: Optional[str] = None
 ) -> dict:
@@ -374,7 +383,7 @@ def submit_batch_rna_prediction(
         prediction_type: Type of prediction ("with_ss" or "no_ss")
         ss_files: List of secondary structure files (required if prediction_type="with_ss")
         output_dir: Directory to save all outputs
-        device: Device for computation (-1 for CPU, 0+ for GPU)
+        device: CUDA device ID (CPU inference is unsupported)
         temperature: Sampling temperature for all predictions
         job_name: Optional name for the batch job
 
@@ -382,6 +391,15 @@ def submit_batch_rna_prediction(
         Dictionary with job_id for tracking the batch job
     """
     # Validate inputs
+    if prediction_type not in {"with_ss", "no_ss"}:
+        return {
+            "status": "error",
+            "error": "prediction_type must be 'with_ss' or 'no_ss'",
+        }
+    if not input_files:
+        return {"status": "error", "error": "input_files must not be empty"}
+    if any(not Path(path).is_file() for path in input_files):
+        return {"status": "error", "error": "one or more input_files do not exist"}
     if prediction_type == "with_ss" and not ss_files:
         return {
             "status": "error",
@@ -393,30 +411,50 @@ def submit_batch_rna_prediction(
             "status": "error",
             "error": "Number of PDB files must match number of SS files"
         }
+    if prediction_type == "with_ss" and any(not Path(path).is_file() for path in ss_files):
+        return {"status": "error", "error": "one or more ss_files do not exist"}
 
     # Determine which script to use
     if prediction_type == "with_ss":
-        script_path = "scripts/rna_structure_to_sequence_with_ss.py"
+        extra_args = [
+            "--pdb-list",
+            ",".join(input_files),
+            "--ss-list",
+            ",".join(ss_files or []),
+            "--prediction-type",
+            prediction_type,
+        ]
+        script_path = "scripts/rna_batch_prediction.py"
+        output_path = job_manager.output_path(output_dir, ".json")
         args = {
-            "batch_pdbs": ",".join(input_files),
-            "batch_ss": ",".join(ss_files) if ss_files else None,
-            "output_dir": output_dir,
+            "output": output_path,
+            "output_dir": output_dir or "{job_dir}/output",
             "device": device,
-            "temperature": temperature
+            "temperature": temperature,
         }
     else:
-        script_path = "scripts/rna_structure_to_sequence_no_ss.py"
+        script_path = "scripts/rna_batch_prediction.py"
+        extra_args = [
+            "--pdb-list",
+            ",".join(input_files),
+            "--prediction-type",
+            prediction_type,
+        ]
+        output_path = job_manager.output_path(output_dir, ".json")
         args = {
-            "batch_pdbs": ",".join(input_files),
-            "output_dir": output_dir,
+            "output": output_path,
+            "output_dir": output_dir or "{job_dir}/output",
             "device": device,
-            "temperature": temperature
+            "temperature": temperature,
         }
 
     return job_manager.submit_job(
         script_path=script_path,
         args=args,
-        job_name=job_name or f"batch_{prediction_type}_{len(input_files)}_files"
+        job_name=job_name or f"batch_{prediction_type}_{len(input_files)}_files",
+        expected_artifacts=["result.json"],
+        extra_args=extra_args,
+        artifact_paths=[output_path],
     )
 
 

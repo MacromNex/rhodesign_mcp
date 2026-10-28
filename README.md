@@ -21,7 +21,7 @@ RhoDesign MCP provides AI-powered RNA sequence design from 3D structures using t
 - **Dual Design Modes**: With or without secondary structure constraints
 - **High Accuracy**: 60-90% sequence recovery rates on benchmark datasets
 - **Batch Processing**: Handle multiple structures efficiently
-- **GPU/CPU Support**: Automatic device detection with CPU fallback
+- **GPU Support**: CUDA is required by the pinned RhoDesign inference implementation
 - **Job Management**: Background processing for large datasets
 - **Multiple Interfaces**: Direct scripts, MCP server, or Claude Code integration
 
@@ -75,7 +75,7 @@ If you prefer manual installation:
 # Create MCP environment
 mamba create -p ./env python=3.10 pip -y
 mamba activate ./env
-pip install fastmcp loguru --force-reinstall --no-cache-dir
+pip install "fastmcp==2.14.1" "mcp==1.30.0" "loguru==0.7.3"
 
 # Create legacy RhoDesign environment
 mamba env create -f repo/RhoDesign/environment.yml -p ./env_py39 -y
@@ -117,14 +117,14 @@ python scripts/rna_structure_to_sequence_with_ss.py \
   --pdb examples/data/2zh6_B.pdb \
   --ss examples/data/2zh6_B.npy \
   --output results/with_ss.fasta \
-  --device -1
+  --device 0
 ```
 
 **Parameters:**
 - `--pdb, -p`: Input PDB file with 3D RNA structure (required)
 - `--ss, -s`: Secondary structure contact map (.npy file) (required)
 - `--output, -o`: Output FASTA file path (default: auto-generated)
-- `--device, -d`: GPU device ID (-1 for CPU, 0+ for GPU) (default: -1)
+- `--device, -d`: CUDA device ID (required; default: 0)
 - `--temperature, -t`: Sampling temperature (default: 1.0)
 - `--config, -c`: Configuration file (optional)
 
@@ -134,13 +134,13 @@ python scripts/rna_structure_to_sequence_with_ss.py \
 python scripts/rna_structure_to_sequence_no_ss.py \
   --pdb examples/data/2zh6_B.pdb \
   --output results/no_ss.fasta \
-  --device -1
+  --device 0
 ```
 
 **Parameters:**
 - `--pdb, -p`: Input PDB file with 3D RNA structure (required)
 - `--output, -o`: Output FASTA file path (default: auto-generated)
-- `--device, -d`: GPU device ID (-1 for CPU, 0+ for GPU) (default: -1)
+- `--device, -d`: CUDA device ID (required; default: 0)
 - `--temperature, -t`: Sampling temperature (default: 1.0)
 - `--config, -c`: Configuration file (optional)
 
@@ -375,7 +375,9 @@ Run predict_rna_sequence_no_ss on @examples/data/2zh6_B.pdb and save to results/
 **Using Script:**
 ```bash
 for f in data/*.pdb; do
-  python scripts/rna_structure_to_sequence_no_ss.py --pdb "$f" --output results/batch/
+  name="$(basename "$f" .pdb)"
+  python scripts/rna_structure_to_sequence_no_ss.py \
+    --pdb "$f" --output "results/batch/${name}.fasta"
 done
 ```
 
@@ -446,7 +448,7 @@ The `configs/` directory contains configuration templates:
 mamba create -p ./env python=3.10 -y
 mamba env create -f repo/RhoDesign/environment.yml -p ./env_py39 -y
 mamba activate ./env
-pip install fastmcp loguru
+pip install "fastmcp==2.14.1" "mcp==1.30.0" "loguru==0.7.3"
 ```
 
 **Problem:** Import errors
@@ -461,7 +463,8 @@ python -c "import biotite; print('Biotite available')"
 ```bash
 # Check CUDA availability
 python -c "import torch; print('CUDA available:', torch.cuda.is_available())"
-# If False, models will use CPU (slower but functional)
+# RhoDesign's pinned sample() implementation requires CUDA. If this is False,
+# the model path fails explicitly; there is no silent CPU fallback.
 ```
 
 ### MCP Issues
@@ -496,8 +499,8 @@ ls checkpoint/
 
 **Problem:** Out of memory errors
 ```bash
-# Use CPU instead of GPU
-python scripts/rna_structure_to_sequence_with_ss.py --device -1 --pdb examples/data/2zh6_B.pdb --ss examples/data/2zh6_B.npy
+# Verify the selected CUDA device; CPU inference is not supported
+python -c "import torch; print(torch.cuda.get_device_name(0))"
 ```
 
 ### Job Issues
@@ -589,18 +592,18 @@ Once registered, you can use RhoDesign tools directly in Claude Code conversatio
 
 ### Integration Test Results
 
-**Status**: ✅ **Production Ready**
+**Status**: Auditor-verified scope only
 
 | Component | Status | Notes |
 |-----------|--------|-------|
-| MCP Server | ✅ Working | All 14 tools registered and accessible |
-| Job Management | ✅ Working | Complete submit → status → result workflow |
-| Error Handling | ✅ Working | Structured responses with helpful guidance |
-| Batch Processing | ✅ Working | Multi-file processing with progress tracking |
-| Claude Code Integration | ✅ Working | Successfully registered and connected |
+| MCP Server | Confirmed | All 14 tools registered and discovered over stdio |
+| Job Management | Requires real-model verification | Artifacts are required before success |
+| Error Handling | Confirmed for protocol errors | Model failures require real GPU validation |
+| Batch Processing | Requires real-model verification | Uses the serial batch adapter |
+| Claude Code Integration | Registration confirmed | Scientific tool calls were not executed |
 
-**Test Coverage**: 100% pass rate on integration tests  
-**Dependency Handling**: Graceful failure with clear error messages when dependencies are missing
+Tests distinguish passed, failed, skipped, and dependency-blocked outcomes. A
+historical "100% pass" claim was not reproducible and has been removed.
 
 For detailed test results, see: `reports/step7_integration.md`
 
@@ -656,7 +659,7 @@ MIT License - Based on the original RhoDesign repository
 
 ## Credits
 
-Based on [RhoDesign](https://github.com/rindkind/rhoDesign): Deep Learning for RNA Structure-to-Sequence Design
+Based on [RhoDesign](https://github.com/ml4bio/RhoDesign): Deep Learning for RNA Structure-to-Sequence Design
 
 **Citation:**
 ```

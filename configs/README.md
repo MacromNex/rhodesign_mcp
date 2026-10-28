@@ -34,7 +34,7 @@ Configuration files for RhoDesign MCP scripts, extracted from use case parameter
 ```json
 {
   "inference": {
-    "device": -1,           // -1 for CPU, 0+ for CUDA device
+    "device": 0,            // required CUDA device; CPU inference is unsupported
     "temperature": 1.0,     // Sampling temperature
     "random_seed": 1,       // For reproducibility
     "max_sequence_length": 1000
@@ -87,7 +87,7 @@ result = run_structure_to_sequence_with_ss(
     pdb_file="input.pdb",
     ss_file="input.npy",
     config=config,
-    device=0,              # Override: use GPU instead of CPU
+    device=0,              # Select the required CUDA device
     temperature=0.8        # Override: lower temperature
 )
 ```

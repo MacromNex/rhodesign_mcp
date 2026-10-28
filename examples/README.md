@@ -158,7 +158,7 @@ Required checkpoints:
 - Temperature parameter controls the trade-off between accuracy and diversity:
   - `1e-5`: Very conservative, high recovery rate
   - `1.0`: More diverse sequences, lower recovery rate
-- GPU is recommended but CPU fallback is available
+- GPU is required by the pinned RhoDesign inference implementation; CPU fallback is unavailable
 - All scripts include comprehensive error handling and help documentation
 - Use `--help` flag with any script to see all available options
 
@@ -166,5 +166,5 @@ Required checkpoints:
 
 - **Import errors**: Ensure you're using the `./env_py39` environment
 - **Missing checkpoints**: Download from Google Drive link above
-- **CUDA errors**: Use `--device -1` to force CPU usage
+- **CUDA errors**: Verify driver, device visibility, and the selected CUDA device; CPU fallback is unavailable
 - **File not found**: Check paths to input files and model checkpoints

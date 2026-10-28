@@ -90,7 +90,7 @@ mkdir -p checkpoint/
 ### Environment Requirements
 - **Python**: 3.9 (env_py39)
 - **PyTorch**: 1.12.1+cu113
-- **CUDA**: 11.3 or CPU mode
+- **CUDA**: 11.3 runtime; CUDA device required by upstream inference
 - **Memory**: ~2GB for model loading
 
 ## Configuration
@@ -104,7 +104,7 @@ Each script supports configuration files in `configs/`:
     "type": "with_secondary_structure"
   },
   "inference": {
-    "device": -1,
+    "device": 0,
     "temperature": 1.0,
     "random_seed": 1
   },
@@ -130,9 +130,10 @@ def predict_rna_with_ss(pdb_file: str, ss_file: str, output_file: str = None):
 
 ## Performance Notes
 
-- **CPU Mode**: Use `--device -1` for CPU-only execution
+- **Device Selection**: Use `--device 0` or another visible CUDA device
+- **CPU Support**: The pinned upstream `sample()` implementation does not support CPU inference
 - **Memory**: ~2GB required for model loading
-- **Speed**: ~10-30 seconds per sequence on CPU
+- **Speed**: Measure on the target CUDA device; no CPU timing is claimed
 - **Batch**: Progress bars with tqdm for long operations
 
 ## Error Handling
@@ -141,7 +142,7 @@ Scripts provide clear error messages for common issues:
 - Missing model checkpoints → Download instructions
 - Wrong environment → Environment activation reminder
 - Invalid files → File format validation
-- CUDA issues → CPU fallback suggestion
+- CUDA issues → verify driver/device visibility; no CPU fallback is available
 
 ## Testing
 
@@ -152,5 +153,5 @@ python scripts/rna_structure_to_sequence_with_ss.py \
     --pdb examples/data/2zh6_B.pdb \
     --ss examples/data/2zh6_B.npy \
     --output test_output.fasta \
-    --device -1
+    --device 0
 ```

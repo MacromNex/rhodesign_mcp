@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Optional, List, Dict, Any
 import sys
 import json
+import os
+import subprocess
 
 # Setup paths
 SCRIPT_DIR = Path(__file__).parent.resolve()
@@ -474,22 +476,56 @@ def validate_rna_structure(pdb_file: str) -> dict:
         Dictionary with validation results
     """
     try:
-        from lib.structure import validate_structure_data, load_structure_and_coords
+        requested = Path(pdb_file)
+        if not requested.is_file():
+            return {"status": "error", "valid": False, "error": f"PDB file not found: {requested}"}
+        python_path = Path(
+            os.environ.get(
+                "RHO_DESIGN_PYTHON",
+                str(MCP_ROOT / "env_py39" / "bin" / "python"),
+            )
+        )
+        if not python_path.is_file():
+            return {
+                "status": "error",
+                "valid": False,
+                "error": f"RhoDesign model interpreter not found: {python_path}",
+            }
+        completed = subprocess.run(
+            [str(python_path), str(SCRIPTS_DIR / "validate_structure.py"), "--pdb", str(requested)],
+            cwd=str(MCP_ROOT),
+            env={
+                **os.environ,
+                "PYTHONPATH": str(SCRIPTS_DIR),
+                "RHO_DESIGN_REPO": os.environ.get(
+                    "RHO_DESIGN_REPO",
+                    str(MCP_ROOT / "repo" / "RhoDesign"),
+                ),
+            },
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        try:
+            payload = json.loads(completed.stdout.strip().splitlines()[-1])
+        except (json.JSONDecodeError, IndexError) as exc:
+            detail = completed.stderr.strip() or completed.stdout.strip() or "no output"
+            return {
+                "status": "error",
+                "valid": False,
+                "error": f"validator exited {completed.returncode} without JSON: {detail[:1000]}",
+            }
+        if completed.returncode != 0:
+            return {
+                "status": "error",
+                "valid": False,
+                "error": payload.get("error", f"validator exited {completed.returncode}"),
+            }
+        return {"status": "success", **payload}
 
-        # Try to load the structure
-        coords, sequence = load_structure_and_coords(pdb_file)
-
-        # Validate the loaded data
-        is_valid = validate_structure_data(coords, sequence)
-
-        return {
-            "status": "success",
-            "valid": is_valid,
-            "sequence_length": len(sequence),
-            "structure_shape": coords.shape if coords is not None else None,
-            "sequence": sequence[:50] + "..." if len(sequence) > 50 else sequence
-        }
-
+    except subprocess.TimeoutExpired:
+        return {"status": "error", "valid": False, "error": "structure validation timed out"}
     except Exception as e:
         return {
             "status": "error",

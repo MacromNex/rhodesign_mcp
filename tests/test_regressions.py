@@ -303,6 +303,38 @@ def test_failed_tool_error_includes_dependency_message():
     assert "CPU" in result["error"] or "CUDA" in result["error"] or "torch" in result["error"].lower()
 
 
+def test_structure_validation_runs_in_model_environment(monkeypatch, tmp_path):
+    from server import validate_rna_structure
+
+    fake_python = tmp_path / "env_py39" / "bin" / "python"
+    fake_python.parent.mkdir(parents=True)
+    fake_python.write_text(
+        """#!/bin/sh
+set -eu
+cat >/dev/null <<'EOS'
+EOS
+printf '%s\\n' '{"valid": true, "sequence_length": 34, "structure_shape": [34, 7, 3], "sequence": "ACGU"}'
+"""
+    )
+    fake_python.chmod(0o755)
+    monkeypatch.setenv("RHO_DESIGN_PYTHON", str(fake_python))
+    result = validate_rna_structure.fn(str(PROJECT_ROOT / "examples/data/2zh6_B.pdb"))
+    assert result["status"] == "success"
+    assert result["valid"] is True
+    assert result["sequence_length"] == 34
+
+
+def test_structure_validation_rejects_missing_model_interpreter(monkeypatch, tmp_path):
+    from server import validate_rna_structure
+
+    missing = tmp_path / "env_py39" / "bin" / "python"
+    monkeypatch.setenv("RHO_DESIGN_PYTHON", str(missing))
+    result = validate_rna_structure.fn(str(PROJECT_ROOT / "examples/data/2zh6_B.pdb"))
+    assert result["status"] == "error"
+    assert result["valid"] is False
+    assert "interpreter" in result["error"].lower()
+
+
 def test_cli_test_entrypoint_passes_from_project_root():
     python = os.environ.get("PYTHON", sys.executable)
     result = subprocess.run(

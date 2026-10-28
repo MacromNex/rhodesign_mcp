@@ -17,6 +17,13 @@ from typing import Tuple, Union
 
 def get_repo_path() -> Path:
     """Get path to the RhoDesign repository source."""
+    configured = os.environ.get("RHO_DESIGN_REPO")
+    if configured:
+        configured_path = Path(configured).resolve()
+        if configured_path.name == "src":
+            return configured_path
+        if (configured_path / "src").is_dir():
+            return configured_path / "src"
     script_dir = Path(__file__).parent
     mcp_root = script_dir.parent.parent  # scripts/lib -> scripts -> root
     repo_src_path = mcp_root / "repo" / "RhoDesign" / "src"

@@ -11,6 +11,7 @@ import sys
 import json
 import os
 import subprocess
+import time
 
 # Setup paths
 SCRIPT_DIR = Path(__file__).parent.resolve()
@@ -27,6 +28,74 @@ from loguru import logger
 
 # Create MCP server
 mcp = FastMCP("RhoDesign")
+
+
+def _run_model_job_sync(
+    *,
+    script_path: str,
+    args: Dict[str, Any],
+    job_name: str,
+    expected_artifacts: List[str],
+    artifact_paths: List[str],
+    timeout_seconds: int = 600,
+) -> dict:
+    """Run a model script through the job manager and wait for its artifacts."""
+    submitted = job_manager.submit_job(
+        script_path=script_path,
+        args=args,
+        job_name=job_name,
+        expected_artifacts=expected_artifacts,
+        artifact_paths=artifact_paths,
+    )
+    if submitted.get("status") != "submitted":
+        return submitted
+
+    job_id = submitted["job_id"]
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        status = job_manager.get_job_status(job_id)
+        state = status.get("status")
+        if state == "completed":
+            result = job_manager.get_job_result(job_id)
+            if result.get("status") == "success":
+                return result
+            return {
+                "status": "error",
+                "job_id": job_id,
+                "error": result.get("error", "completed job has no valid result"),
+            }
+        if state in {"failed", "cancelled", "error"}:
+            log_payload = job_manager.get_job_log(job_id, tail=100)
+            log_lines = log_payload.get("log_lines", [])
+            detail = result_detail(log_lines) or status.get("error") or f"job {state}"
+            return {
+                "status": "error",
+                "job_id": job_id,
+                "error": detail,
+                "log_tail": log_lines,
+            }
+        time.sleep(0.25)
+
+    job_manager.cancel_job(job_id)
+    return {
+        "status": "error",
+        "job_id": job_id,
+        "error": f"prediction timed out after {timeout_seconds} seconds",
+    }
+
+
+def result_detail(log_lines: List[str]) -> str:
+    """Return a concise failure detail from the end of a job log."""
+    nonempty = [line.strip() for line in log_lines if line.strip()]
+    for line in reversed(nonempty):
+        lowered = line.lower()
+        if any(
+            token in lowered
+            for token in ("error", "exception", "traceback", "not found", "unsupported")
+        ):
+            return line
+    return nonempty[-1] if nonempty else ""
+
 
 # ==============================================================================
 # Job Management Tools (for async operations)
@@ -118,7 +187,8 @@ def predict_rna_sequence_with_ss(
     """
     Generate RNA sequence from 3D structure with secondary structure constraints.
 
-    Fast operation suitable for single sequences (~30 seconds to 2 minutes).
+    Fast operation suitable for single sequences (about 6-8 seconds including
+    model load on the tested T4).
     For batch processing, use submit_batch_rna_prediction.
 
     Args:
@@ -132,25 +202,38 @@ def predict_rna_sequence_with_ss(
         Dictionary with predicted sequence, recovery rate, and metadata
     """
     try:
-        # Import the script function
-        from rna_structure_to_sequence_with_ss import run_structure_to_sequence_with_ss
-
-        result = run_structure_to_sequence_with_ss(
-            pdb_file=pdb_file,
-            ss_file=ss_file,
-            output_file=output_file,
-            device=device,
-            temperature=temperature
+        if not Path(pdb_file).is_file():
+            raise FileNotFoundError(pdb_file)
+        if not Path(ss_file).is_file():
+            raise FileNotFoundError(ss_file)
+        output_path = (
+            job_manager.validate_output_file(output_file)
+            if output_file
+            else job_manager.output_path(None, ".fasta")
         )
+        result = _run_model_job_sync(
+            script_path="scripts/rna_structure_to_sequence_with_ss.py",
+            args={
+                "pdb": pdb_file,
+                "ss": ss_file,
+                "output": output_path,
+                "device": device,
+                "temperature": temperature,
+            },
+            job_name=f"sync_with_ss_{Path(pdb_file).stem}",
+            expected_artifacts=["result.fasta", "result.json"],
+            artifact_paths=[
+                output_path,
+                str(Path(output_path).with_suffix(".json")),
+            ],
+        )
+        if result.get("status") != "success":
+            return result
+        payload = result.get("result")
+        if not isinstance(payload, dict):
+            raise ValueError("prediction job returned no result object")
+        return {"status": "success", **payload}
 
-        return {"status": "success", **result}
-
-    except ImportError as e:
-        return {
-            "status": "error",
-            "error": f"Failed to import script: {e}",
-            "suggestion": "Ensure the scripts are properly set up and environment is activated"
-        }
     except FileNotFoundError as e:
         return {
             "status": "error",
@@ -176,7 +259,8 @@ def predict_rna_sequence_no_ss(
     """
     Generate RNA sequence from 3D structure only (no secondary structure constraints).
 
-    Fast operation suitable for single sequences (~30 seconds to 2 minutes).
+    Fast operation suitable for single sequences (about 6-8 seconds including
+    model load on the tested T4).
     For batch processing, use submit_batch_rna_prediction.
 
     Args:
@@ -189,24 +273,35 @@ def predict_rna_sequence_no_ss(
         Dictionary with predicted sequence, recovery rate, and metadata
     """
     try:
-        # Import the script function
-        from rna_structure_to_sequence_no_ss import run_structure_to_sequence_no_ss
-
-        result = run_structure_to_sequence_no_ss(
-            pdb_file=pdb_file,
-            output_file=output_file,
-            device=device,
-            temperature=temperature
+        if not Path(pdb_file).is_file():
+            raise FileNotFoundError(pdb_file)
+        output_path = (
+            job_manager.validate_output_file(output_file)
+            if output_file
+            else job_manager.output_path(None, ".fasta")
         )
+        result = _run_model_job_sync(
+            script_path="scripts/rna_structure_to_sequence_no_ss.py",
+            args={
+                "pdb": pdb_file,
+                "output": output_path,
+                "device": device,
+                "temperature": temperature,
+            },
+            job_name=f"sync_no_ss_{Path(pdb_file).stem}",
+            expected_artifacts=["result.fasta", "result.json"],
+            artifact_paths=[
+                output_path,
+                str(Path(output_path).with_suffix(".json")),
+            ],
+        )
+        if result.get("status") != "success":
+            return result
+        payload = result.get("result")
+        if not isinstance(payload, dict):
+            raise ValueError("prediction job returned no result object")
+        return {"status": "success", **payload}
 
-        return {"status": "success", **result}
-
-    except ImportError as e:
-        return {
-            "status": "error",
-            "error": f"Failed to import script: {e}",
-            "suggestion": "Ensure the scripts are properly set up and environment is activated"
-        }
     except FileNotFoundError as e:
         return {
             "status": "error",
@@ -378,7 +473,7 @@ def submit_batch_rna_prediction(
     Processes multiple PDB files in a single job. Suitable for:
     - Processing many RNA structures at once
     - Large-scale sequence generation
-    - Parallel processing of independent structures
+    - Serial processing of independent structures on the exclusive GPU
 
     Args:
         input_files: List of PDB file paths to process
@@ -400,6 +495,11 @@ def submit_batch_rna_prediction(
         }
     if not input_files:
         return {"status": "error", "error": "input_files must not be empty"}
+    if any("," in str(path) for path in input_files + (ss_files or [])):
+        return {
+            "status": "error",
+            "error": "batch file paths containing commas are unsupported",
+        }
     if any(not Path(path).is_file() for path in input_files):
         return {"status": "error", "error": "one or more input_files do not exist"}
     if prediction_type == "with_ss" and not ss_files:
@@ -430,7 +530,7 @@ def submit_batch_rna_prediction(
         output_path = job_manager.output_path(output_dir, ".json")
         args = {
             "output": output_path,
-            "output_dir": output_dir or "{job_dir}/output",
+            "output-dir": job_manager.output_dir_path(output_dir),
             "device": device,
             "temperature": temperature,
         }
@@ -445,7 +545,7 @@ def submit_batch_rna_prediction(
         output_path = job_manager.output_path(output_dir, ".json")
         args = {
             "output": output_path,
-            "output_dir": output_dir or "{job_dir}/output",
+            "output-dir": job_manager.output_dir_path(output_dir),
             "device": device,
             "temperature": temperature,
         }

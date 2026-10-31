@@ -14,6 +14,8 @@ def _flatten_file_config(file_config: Optional[Dict[str, Any]]) -> Dict[str, Any
         for key, value in file_config.items()
         if not isinstance(value, dict)
     }
+    if "model_args" in file_config:
+        flat["model_args"] = copy.deepcopy(file_config["model_args"])
     model = file_config.get("model") or {}
     inference = file_config.get("inference") or {}
     if "checkpoint" in model:

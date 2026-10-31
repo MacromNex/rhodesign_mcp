@@ -81,11 +81,14 @@ Scripts require model checkpoints that must be downloaded manually:
 # Create checkpoint directory
 mkdir -p checkpoint/
 
-# Download from Google Drive (manual step):
-# https://drive.google.com/drive/folders/1H3Itu6TTfaVErPH50Ly7rmQDxElH3JEz
-# - ss_apexp_best.pth (~50MB)
-# - no_ss_apexp_best.pth (~50MB)
+# Download the author-published archive from:
+# https://doi.org/10.5281/zenodo.13892413
+# - ss_apexp_best.pth (148,609,227 bytes)
+# - no_ss_apexp_best.pth (147,377,679 bytes)
 ```
+
+The optional 279-pair benchmark is also distributed separately from the
+author-published Zenodo archive; it is not bundled in this repository.
 
 ### Environment Requirements
 - **Python**: 3.9 (env_py39)

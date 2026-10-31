@@ -1,9 +1,11 @@
 import ast
+import hashlib
 import json
 import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -14,6 +16,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = PROJECT_ROOT / "src"
 SCRIPTS_DIR = PROJECT_ROOT / "scripts"
 
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 if str(SCRIPTS_DIR) not in sys.path:
@@ -64,6 +68,14 @@ def test_model_scripts_add_pinned_upstream_source_before_imports():
     assert "RHO_DESIGN_REPO" in helper
 
 
+def test_example_scripts_use_verified_checkpoint_loader():
+    for path in sorted((PROJECT_ROOT / "examples").glob("use_case_*.py")):
+        text = path.read_text()
+        assert "load_checkpoint(model, args.checkpoint, device)" in text, path
+        assert "torch.load(" not in text, path
+        assert "resolve_cuda_device(" in text, path
+
+
 def test_model_args_match_upstream_constructor_contract():
     from lib.model_contract import ModelArgs
 
@@ -89,6 +101,16 @@ def test_model_args_match_upstream_constructor_contract():
         assert getattr(args, name) == value, name
 
 
+def test_model_args_config_overrides_are_validated_and_applied():
+    from lib.model_contract import build_model_args
+
+    args = build_model_args({"encoder_layers": 5, "dropout": 0.2})
+    assert args.encoder_layers == 5
+    assert args.dropout == 0.2
+    with pytest.raises(ValueError, match="unsupported"):
+        build_model_args({"not_a_real_field": 1})
+
+
 def test_cpu_device_is_rejected_with_actionable_error():
     from lib.model_contract import resolve_cuda_device
 
@@ -103,11 +125,55 @@ def test_cuda_device_must_exist():
         resolve_cuda_device(2, cuda_available=True, device_count=2)
 
 
+def test_checkpoint_loader_supports_verified_torch_1_12(monkeypatch, tmp_path):
+    import types
+    import lib.model_contract as contract
+
+    checkpoint = tmp_path / "no_ss_apexp_best.pth"
+    checkpoint.write_bytes(b"official-checkpoint-fixture")
+
+    class FakeTorch(types.ModuleType):
+        __version__ = "1.12.1"
+        def __init__(self):
+            super().__init__("torch")
+            self.calls = []
+        def load(self, path, **kwargs):
+            self.calls.append((path, kwargs))
+            return {"weight": "ok"}
+
+    fake = FakeTorch()
+    monkeypatch.setitem(sys.modules, "torch", fake)
+    monkeypatch.setattr(contract, "OFFICIAL_CHECKPOINT_SHA256", {
+        "no_ss_apexp_best.pth": hashlib.sha256(checkpoint.read_bytes()).hexdigest()
+    })
+    model = types.SimpleNamespace(load_state_dict=lambda state, strict: state)
+    contract.load_checkpoint(model, checkpoint, "cpu")
+    assert fake.calls
+
+
+def test_checkpoint_loader_rejects_official_name_with_wrong_hash_on_torch2(
+    monkeypatch, tmp_path
+):
+    import types
+    import lib.model_contract as contract
+
+    checkpoint = tmp_path / "no_ss_apexp_best.pth"
+    checkpoint.write_bytes(b"not-the-official-file")
+    fake_torch = types.SimpleNamespace(__version__="2.1.0", load=lambda *a, **k: {})
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    model = types.SimpleNamespace(load_state_dict=lambda state, strict: state)
+    with pytest.raises(RuntimeError, match="checksum mismatch"):
+        contract.load_checkpoint(model, checkpoint, "cpu")
+
+
 def test_nested_config_is_normalized_and_explicit_overrides_win():
     from lib.config import build_effective_config
 
     nested = {
-        "model": {"checkpoint": "/models/from-file.pth"},
+        "model": {
+            "checkpoint": "/models/from-file.pth",
+            "args": {"encoder_layers": 9},
+        },
         "inference": {"device": 0, "temperature": 0.25, "random_seed": 7},
         "output": {"format": "fasta"},
     }
@@ -125,6 +191,71 @@ def test_nested_config_is_normalized_and_explicit_overrides_win():
     assert effective["device"] == 0
     assert effective["temperature"] == 1e-5
     assert effective["random_seed"] == 7
+    assert effective["model_args"]["encoder_layers"] == 9
+    normalized_again = build_effective_config(
+        defaults=effective,
+        file_config=effective,
+    )
+    assert normalized_again["model_args"]["encoder_layers"] == 9
+
+
+def test_cli_does_not_override_config_with_unset_defaults(tmp_path):
+    python = PROJECT_ROOT / "env_py39" / "bin" / "python"
+    if not python.is_file():
+        pytest.skip("model environment is not installed")
+
+    config = tmp_path / "no-ss.json"
+    config.write_text(
+        json.dumps(
+            {
+                "model": {
+                    "checkpoint": str(
+                        PROJECT_ROOT / "checkpoint" / "no_ss_apexp_best.pth"
+                    )
+                },
+                "inference": {"device": -1, "temperature": 0.25},
+            }
+        )
+    )
+    env = {
+        **os.environ,
+        "CUDA_VISIBLE_DEVICES": "",
+        "RHO_DESIGN_REPO": str(PROJECT_ROOT / "repo" / "RhoDesign"),
+    }
+    result = subprocess.run(
+        [
+            str(python),
+            str(SCRIPTS_DIR / "rna_structure_to_sequence_no_ss.py"),
+            "--pdb",
+            str(PROJECT_ROOT / "examples/data/2zh6_B.pdb"),
+            "--config",
+            str(config),
+        ],
+        cwd=PROJECT_ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=60,
+    )
+    combined = result.stdout + result.stderr
+    assert "CPU inference is not supported" in combined, combined
+
+
+def test_default_config_template_applies_supported_model_and_inference_keys():
+    from lib.config import build_effective_config
+
+    template = json.loads((PROJECT_ROOT / "configs/default_config.json").read_text())
+    effective = build_effective_config(
+        defaults={
+            "model_checkpoint": "fallback.pth",
+            "device": -1,
+            "temperature": 1.0,
+        },
+        file_config=template,
+    )
+    assert effective["model_checkpoint"] == "checkpoint/ss_apexp_best.pth"
+    assert effective["device"] == 0
+    assert effective["temperature"] == 1.0
 
 
 def test_job_id_rejects_path_traversal():
@@ -217,7 +348,11 @@ printf '{"predicted_sequence":"ACGU","recovery_rate":1.0}\\n' > "${out%.*}.json"
     )
     fake_python.chmod(0o755)
 
-    manager = JobManager(jobs_dir=jobs_root, python_path=fake_python)
+    manager = JobManager(
+        jobs_dir=jobs_root,
+        python_path=fake_python,
+        output_root=tmp_path,
+    )
     output_path = manager.output_path(str(output_dir), ".fasta")
     submitted = manager.submit_job(
         script_path=str(PROJECT_ROOT / "scripts" / "rna_structure_to_sequence_no_ss.py"),
@@ -239,9 +374,151 @@ printf '{"predicted_sequence":"ACGU","recovery_rate":1.0}\\n' > "${out%.*}.json"
     assert result["status"] == "success"
 
 
-def test_missing_model_interpreter_is_reported_in_job_log(tmp_path):
+def test_jobs_are_serialized_for_the_exclusive_gpu(tmp_path):
     from jobs.manager import JobManager
 
+    events_file = tmp_path / "events.log"
+    fake_python = tmp_path / "env_py39" / "bin" / "python"
+    fake_python.parent.mkdir(parents=True)
+    fake_python.write_text(
+        f"""#!/bin/sh
+set -eu
+printf 'start\\n' >> '{events_file}'
+sleep 0.5
+printf 'end\\n' >> '{events_file}'
+"""
+    )
+    fake_python.chmod(0o755)
+
+    manager = JobManager(jobs_dir=tmp_path / "jobs", python_path=fake_python)
+    job_ids = [
+        manager.submit_job(
+            script_path=str(PROJECT_ROOT / "scripts" / "rna_structure_to_sequence_no_ss.py"),
+            args={},
+        )["job_id"]
+        for _ in range(3)
+    ]
+    for job_id in job_ids:
+        for _ in range(100):
+            status = manager.get_job_status(job_id)
+            if status["status"] in {"completed", "failed", "cancelled"}:
+                break
+            time.sleep(0.05)
+        assert status["status"] == "completed", status
+
+    active = 0
+    max_active = 0
+    for event in events_file.read_text().splitlines():
+        active += 1 if event == "start" else -1
+        max_active = max(max_active, active)
+    assert max_active == 1
+
+
+def test_pending_job_can_be_cancelled_before_start(tmp_path):
+    from jobs.manager import JobManager
+
+    events_file = tmp_path / "events.log"
+    fake_python = tmp_path / "env_py39" / "bin" / "python"
+    fake_python.parent.mkdir(parents=True)
+    fake_python.write_text(
+        f"""#!/bin/sh
+set -eu
+printf 'start\\n' >> '{events_file}'
+sleep 0.5
+printf 'end\\n' >> '{events_file}'
+"""
+    )
+    fake_python.chmod(0o755)
+
+    manager = JobManager(jobs_dir=tmp_path / "jobs", python_path=fake_python)
+    first = manager.submit_job(script_path="irrelevant.py", args={})["job_id"]
+    time.sleep(0.1)
+    second = manager.submit_job(script_path="irrelevant.py", args={})["job_id"]
+    cancelled = manager.cancel_job(second)
+    assert cancelled["status"] == "success", cancelled
+
+    for job_id in (first, second):
+        for _ in range(100):
+            status = manager.get_job_status(job_id)
+            if status["status"] in {"completed", "failed", "cancelled"}:
+                break
+            time.sleep(0.05)
+        assert status["status"] in {"completed", "cancelled"}, status
+
+    assert events_file.read_text().splitlines() == ["start", "end"]
+    assert manager.get_job_status(second)["status"] == "cancelled"
+
+
+def test_job_metadata_reads_are_atomic_under_concurrent_writes(tmp_path):
+    from jobs.manager import JobManager
+
+    manager = JobManager(jobs_dir=tmp_path / "jobs")
+    job_id = "deadbeef"
+    manager._save_metadata(
+        job_id,
+        {"job_id": job_id, "status": "pending", "payload": ["x" * 256] * 1000},
+    )
+    errors = []
+
+    def writer():
+        for index in range(80):
+            manager._save_metadata(
+                job_id,
+                {
+                    "job_id": job_id,
+                    "status": "running",
+                    "payload": [f"{index}-" + "x" * 256] * 1000,
+                },
+            )
+
+    def reader():
+        for _ in range(400):
+            metadata = manager._load_metadata(job_id)
+            if not metadata:
+                errors.append("missing or empty metadata")
+
+    threads = [threading.Thread(target=writer), threading.Thread(target=reader)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert errors == []
+
+
+def test_output_paths_are_confined_and_reserved_artifacts_rejected(tmp_path):
+    from jobs.manager import JobManager
+
+    manager = JobManager(
+        jobs_dir=tmp_path / "jobs",
+        output_root=tmp_path / "allowed",
+    )
+    with pytest.raises(ValueError, match="output path"):
+        manager.output_path(str(tmp_path / "outside"), ".fasta")
+    with pytest.raises(ValueError, match="reserved"):
+        manager.validate_output_file("metadata.json")
+    with pytest.raises(ValueError, match="reserved"):
+        manager._validate_artifact_path(tmp_path / "jobs" / "deadbeef" / "job.log")
+
+
+def test_rejected_expected_artifacts_do_not_create_job_directory(tmp_path):
+    from jobs.manager import JobManager
+
+    jobs_root = tmp_path / "jobs"
+    manager = JobManager(jobs_dir=jobs_root)
+    with pytest.raises(ValueError, match="reserved"):
+        manager.submit_job(
+            script_path="irrelevant.py",
+            args={},
+            expected_artifacts=["metadata.json"],
+        )
+    assert list(jobs_root.iterdir()) == []
+
+
+def test_missing_model_interpreter_is_reported_in_job_log(monkeypatch, tmp_path):
+    from jobs.manager import JobManager
+
+    missing_python = tmp_path / "missing-env" / "bin" / "python"
+    monkeypatch.setenv("RHO_DESIGN_PYTHON", str(missing_python))
     manager = JobManager(jobs_dir=tmp_path / "jobs")
     submitted = manager.submit_job(
         script_path=str(PROJECT_ROOT / "scripts" / "rna_structure_to_sequence_no_ss.py"),
@@ -259,6 +536,79 @@ def test_missing_model_interpreter_is_reported_in_job_log(tmp_path):
     assert "interpreter not found" in "".join(log["log_lines"])
 
 
+def test_job_manager_honors_model_interpreter_env(monkeypatch, tmp_path):
+    from jobs.manager import JobManager
+
+    configured_python = tmp_path / "custom-env" / "bin" / "python"
+    monkeypatch.setenv("RHO_DESIGN_PYTHON", str(configured_python))
+    manager = JobManager(jobs_dir=tmp_path / "jobs")
+    assert manager.python_path == configured_python
+
+
+def test_sync_predictions_delegate_to_model_environment(monkeypatch, tmp_path):
+    import server
+
+    class FakeJobManager:
+        def __init__(self):
+            self.submissions = []
+
+        def output_path(self, output_dir, suffix):
+            return str(tmp_path / f"result{suffix}")
+
+        def validate_output_file(self, output_file):
+            return str(output_file)
+
+        def output_dir_path(self, output_dir):
+            return str(tmp_path / "output")
+
+        def submit_job(self, **kwargs):
+            self.submissions.append(kwargs)
+            return {
+                "status": "submitted",
+                "job_id": "deadbeef",
+                "message": "submitted",
+            }
+
+        def get_job_status(self, job_id):
+            return {"job_id": job_id, "status": "completed"}
+
+        def get_job_result(self, job_id):
+            return {
+                "status": "success",
+                "result": {
+                    "predicted_sequence": "ACGU",
+                    "recovery_rate": 1.0,
+                },
+            }
+
+        def get_job_log(self, job_id, tail=50):
+            return {"status": "success", "job_id": job_id, "log_lines": []}
+
+    fake = FakeJobManager()
+    monkeypatch.setattr(server, "job_manager", fake)
+    pdb = str(PROJECT_ROOT / "examples/data/2zh6_B.pdb")
+    ss = str(PROJECT_ROOT / "examples/data/2zh6_B.npy")
+
+    no_ss = server.predict_rna_sequence_no_ss.fn(
+        pdb,
+        output_file=str(tmp_path / "no_ss.fasta"),
+        device=0,
+    )
+    with_ss = server.predict_rna_sequence_with_ss.fn(
+        pdb,
+        ss,
+        output_file=str(tmp_path / "with_ss.fasta"),
+        device=0,
+    )
+
+    assert no_ss["status"] == "success"
+    assert with_ss["status"] == "success"
+    assert [entry["script_path"] for entry in fake.submissions] == [
+        "scripts/rna_structure_to_sequence_no_ss.py",
+        "scripts/rna_structure_to_sequence_with_ss.py",
+    ]
+
+
 def test_submit_batch_rejects_invalid_enum_and_empty_inputs():
     from server import submit_batch_rna_prediction
 
@@ -269,6 +619,44 @@ def test_submit_batch_rejects_invalid_enum_and_empty_inputs():
     )
     assert result["status"] == "error"
     assert "prediction_type" in result["error"] or "input_files" in result["error"]
+
+
+def test_batch_submission_uses_script_output_dir_flag(monkeypatch, tmp_path):
+    import server
+
+    captured = {}
+
+    class FakeJobManager:
+        def output_path(self, output_dir, suffix):
+            return str(tmp_path / f"result{suffix}")
+
+        def output_dir_path(self, output_dir):
+            return "{job_dir}/output"
+
+        def submit_job(self, **kwargs):
+            captured.update(kwargs)
+            return {"status": "submitted", "job_id": "deadbeef"}
+
+    monkeypatch.setattr(server, "job_manager", FakeJobManager())
+    result = server.submit_batch_rna_prediction.fn(
+        input_files=[str(PROJECT_ROOT / "examples/data/2zh6_B.pdb")],
+        prediction_type="with_ss",
+        ss_files=[str(PROJECT_ROOT / "examples/data/2zh6_B.npy")],
+    )
+    assert result["status"] == "submitted"
+    assert captured["args"]["output-dir"] == "{job_dir}/output"
+    assert "output_dir" not in captured["args"]
+
+
+def test_batch_submission_rejects_comma_containing_paths():
+    from server import submit_batch_rna_prediction
+
+    result = submit_batch_rna_prediction.fn(
+        input_files=["/data/a,b.pdb"],
+        prediction_type="no_ss",
+    )
+    assert result["status"] == "error"
+    assert "comma" in result["error"]
 
 
 def test_integration_runner_does_not_count_dependency_errors_as_pass():
@@ -310,9 +698,23 @@ def test_config_utility_reports_embedded_descriptions():
 def test_failed_tool_error_includes_dependency_message():
     from server import predict_rna_sequence_no_ss
 
-    result = predict_rna_sequence_no_ss.fn("examples/data/2zh6_B.pdb", device=-1)
+    result = predict_rna_sequence_no_ss.fn(
+        str(PROJECT_ROOT / "examples/data/2zh6_B.pdb"), device=-1
+    )
     assert result["status"] == "error"
     assert "CPU" in result["error"] or "CUDA" in result["error"] or "torch" in result["error"].lower()
+
+
+def test_job_failure_detail_prefers_real_error_over_generic_hint():
+    from server import result_detail
+
+    detail = result_detail(
+        [
+            "Error during execution: CUDA out of memory",
+            "Make sure you're running in the env_py39 environment with RhoDesign dependencies installed.",
+        ]
+    )
+    assert "CUDA out of memory" in detail
 
 
 def test_structure_validation_runs_in_model_environment(monkeypatch, tmp_path):
@@ -368,12 +770,30 @@ def test_quick_setup_pins_compatible_mcp_versions():
     assert "grep -vE 'torch-(cluster|scatter|sparse|spline-conv)'" in text
 
 
+def test_readme_uses_measured_recovery_and_zenodo_provenance():
+    text = (PROJECT_ROOT / "README.md").read_text()
+    assert "60-90%" not in text
+    assert "52.8%" in text
+    assert "10.5281/zenodo.13892413" in text
+    assert "drive.google.com" not in text
+
+
 def test_quick_setup_provisions_upstream_and_model_env(tmp_path):
     clone = tmp_path / "rhodesign_mcp"
     shutil.copytree(
         PROJECT_ROOT,
         clone,
-        ignore=shutil.ignore_patterns(".git", "__pycache__", "*.pyc"),
+        ignore=shutil.ignore_patterns(
+            ".git",
+            ".pytest_cache",
+            "__pycache__",
+            "*.pyc",
+            "checkpoint",
+            "env",
+            "env_py39",
+            "jobs",
+            "repo",
+        ),
     )
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()

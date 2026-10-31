@@ -19,7 +19,9 @@ RhoDesign MCP provides AI-powered RNA sequence design from 3D structures using t
 
 ### Features
 - **Dual Design Modes**: With or without secondary structure constraints
-- **High Accuracy**: 60-90% sequence recovery rates on benchmark datasets
+- **Measured Recovery**: 52.8% mean on the author-published, separately
+  downloaded 279-structure Zenodo test set;
+  upstream cross-fold notebooks report about 63-65% on their filtered subsets
 - **Batch Processing**: Handle multiple structures efficiently
 - **GPU Support**: CUDA is required by the pinned RhoDesign inference implementation
 - **Job Management**: Background processing for large datasets
@@ -52,9 +54,10 @@ RhoDesign MCP provides AI-powered RNA sequence design from 3D structures using t
 ### Prerequisites
 - Conda or Mamba (mamba recommended for faster installation)
 - Python 3.9+ and 3.10+
-- CUDA 11.3+ (optional, for GPU acceleration)
+- CUDA 11.3+ (required; CPU inference is not supported)
 - 8GB+ RAM
-- ~5GB storage for environments
+- ~8 GB storage for environments, pinned source, and checkpoints; datasets add
+  further space
 
 ### Quick Setup
 
@@ -72,23 +75,51 @@ This will automatically create both the MCP environment and the legacy RhoDesign
 If you prefer manual installation:
 
 ```bash
+# Clone the exact upstream source used by the wrappers
+mkdir -p repo
+git clone https://github.com/ml4bio/RhoDesign.git repo/RhoDesign
+git -C repo/RhoDesign checkout --detach 70b34f28ae8bb28afd46fc311988ea81dd509af1
+
 # Create MCP environment
 mamba create -p ./env python=3.10 pip -y
 mamba activate ./env
 pip install "fastmcp==2.14.1" "mcp==1.30.0" "loguru==0.7.3"
 
-# Create legacy RhoDesign environment
-mamba env create -f repo/RhoDesign/environment.yml -p ./env_py39 -y
+# Create the model environment without incompatible prebuilt PyG pins
+grep -vE 'torch-(cluster|scatter|sparse|spline-conv)' \
+  repo/RhoDesign/environment.yml > repo/RhoDesign/environment.mcp.yml
+mamba env create -f repo/RhoDesign/environment.mcp.yml -p ./env_py39 -y
+./env_py39/bin/python -m pip install \
+  --find-links "https://data.pyg.org/whl/torch-1.12.1+cu113.html" \
+  "torch-scatter==2.1.0" "torch-sparse==0.6.16" \
+  "torch-cluster==1.6.0" "torch-spline-conv==1.2.1"
 ```
+
+For non-standard layouts, set these absolute paths in the MCP server
+environment:
+
+```bash
+export RHO_DESIGN_PYTHON=/absolute/path/to/env_py39/bin/python
+export RHO_DESIGN_REPO=/absolute/path/to/RhoDesign
+export RHO_DESIGN_OUTPUT_ROOT=/absolute/path/to/allowed/outputs
+```
+
+`RHO_DESIGN_PYTHON` is used for both synchronous and asynchronous model jobs.
+`RHO_DESIGN_OUTPUT_ROOT` confines caller-supplied output directories and files;
+the default is the project `jobs/` directory.
 
 ### Download Model Checkpoints (Required)
 ```bash
-# Download from Google Drive (manual step required)
-# URL: https://drive.google.com/drive/folders/1H3Itu6TTfaVErPH50Ly7rmQDxElH3JEz
-# Place files in checkpoint/ directory:
-# - ss_apexp_best.pth (~50MB) - for secondary structure mode
-# - no_ss_apexp_best.pth (~50MB) - for 3D-only mode
+# Download the author-published archive from Zenodo:
+# https://doi.org/10.5281/zenodo.13892413
+# Extract RhoDesign-20241005T050305Z-001.zip and place these files:
+# - checkpoint/ss_apexp_best.pth (148,609,227 bytes; SHA-256 76abc226...98bad)
+# - checkpoint/no_ss_apexp_best.pth (147,377,679 bytes; SHA-256 2302a459...a16e)
 ```
+
+The `ss_apexp_best.pth` file is inside `checkpoint.tar.gz` in that archive.
+Neither the paper nor Zenodo publishes per-file SHA-256 values; verify the
+published archive MD5 first, then compare these locally computed hashes.
 
 ---
 
@@ -148,8 +179,8 @@ python scripts/rna_structure_to_sequence_no_ss.py \
 
 ```bash
 python scripts/rna_batch_evaluation.py \
-  --test_dir data/test \
-  --ss_dir data/test_ss \
+  --test_dir /absolute/path/to/test \
+  --ss_dir /absolute/path/to/test_ss \
   --output results/batch.json \
   --max_files 10
 ```
@@ -159,7 +190,7 @@ python scripts/rna_batch_evaluation.py \
 - `--ss_dir`: Directory containing secondary structure files (required)
 - `--output, -o`: Output JSON file path (default: auto-generated)
 - `--max_files`: Maximum number of files to process (optional)
-- `--device, -d`: GPU device ID (default: -1)
+- `--device, -d`: CUDA device ID (default: 0; CPU inference is unsupported)
 
 ---
 
@@ -183,16 +214,17 @@ claude mcp add RhoDesign -- $(pwd)/env/bin/python $(pwd)/src/server.py
 claude mcp list
 ```
 
-### Option 3: Configure in settings.json
+### Option 3: Configure in a client settings file
 
-Add to `~/.claude/settings.json`:
+Some clients accept JSON configuration. The exact file location depends on the
+client version; use absolute paths on your machine:
 
 ```json
 {
   "mcpServers": {
     "RhoDesign": {
-      "command": "/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/rhodesign_mcp/env/bin/python",
-      "args": ["/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/rhodesign_mcp/src/server.py"]
+      "command": "/absolute/path/to/rhodesign_mcp/env/bin/python",
+      "args": ["/absolute/path/to/rhodesign_mcp/src/server.py"]
     }
   }
 }
@@ -238,8 +270,8 @@ Then check the job status
 ```
 Process these files in batch:
 - @examples/data/2zh6_B.pdb
-- @data/structure2.pdb
-- @data/structure3.pdb
+- @/absolute/path/to/structure2.pdb
+- @/absolute/path/to/structure3.pdb
 ```
 
 ### Using @ References
@@ -259,14 +291,14 @@ In Claude Code, use `@` to reference files and directories:
 
 ### Configuration
 
-Add to `~/.gemini/settings.json`:
+Use the client-supported MCP configuration location and absolute paths:
 
 ```json
 {
   "mcpServers": {
     "RhoDesign": {
-      "command": "/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/rhodesign_mcp/env/bin/python",
-      "args": ["/home/xux/Desktop/NucleicMCP/NucleicMCP/tool-mcps/rhodesign_mcp/src/server.py"]
+      "command": "/absolute/path/to/rhodesign_mcp/env/bin/python",
+      "args": ["/absolute/path/to/rhodesign_mcp/src/server.py"]
     }
   }
 }
@@ -425,7 +457,7 @@ The `configs/` directory contains configuration templates:
     "type": "with_secondary_structure"
   },
   "inference": {
-    "device": -1,
+    "device": 0,
     "temperature": 1.0,
     "random_seed": 1
   },
@@ -445,10 +477,7 @@ The `configs/` directory contains configuration templates:
 **Problem:** Environment not found
 ```bash
 # Recreate environments
-mamba create -p ./env python=3.10 -y
-mamba env create -f repo/RhoDesign/environment.yml -p ./env_py39 -y
-mamba activate ./env
-pip install "fastmcp==2.14.1" "mcp==1.30.0" "loguru==0.7.3"
+bash quick_setup.sh
 ```
 
 **Problem:** Import errors
@@ -490,9 +519,9 @@ python src/server.py --help
 
 **Problem:** Model checkpoints missing
 ```bash
-# Download from Google Drive manually:
-# https://drive.google.com/drive/folders/1H3Itu6TTfaVErPH50Ly7rmQDxElH3JEz
-# Place in checkpoint/ directory:
+# Download from the official Zenodo record:
+# https://doi.org/10.5281/zenodo.13892413
+# Extract the archive and place in checkpoint/ directory:
 ls checkpoint/
 # Should show: ss_apexp_best.pth, no_ss_apexp_best.pth
 ```
@@ -597,15 +626,14 @@ Once registered, you can use RhoDesign tools directly in Claude Code conversatio
 | Component | Status | Notes |
 |-----------|--------|-------|
 | MCP Server | Confirmed | All 14 tools registered and discovered over stdio |
-| Job Management | Requires real-model verification | Artifacts are required before success |
-| Error Handling | Confirmed for protocol errors | Model failures require real GPU validation |
-| Batch Processing | Requires real-model verification | Uses the serial batch adapter |
-| Claude Code Integration | Registration confirmed | Scientific tool calls were not executed |
+| Job Management | Confirmed | Submit, status, log, result, cancellation, and artifact checks passed |
+| Error Handling | Confirmed | Protocol, dependency, timeout, and traversal-shaped errors were checked |
+| Batch Processing | Confirmed | Real GPU batch job completed with archived result JSON |
+| Claude Code Integration | Registration confirmed | Configuration restoration was verified byte-for-byte |
 
 Tests distinguish passed, failed, skipped, and dependency-blocked outcomes. A
 historical "100% pass" claim was not reproducible and has been removed.
-
-For detailed test results, see: `reports/step7_integration.md`
+Current audit evidence is stored outside the tracked repository.
 
 ### Testing Your Installation
 
@@ -645,11 +673,13 @@ fastmcp dev src/server.py
 
 ## Performance Notes
 
-- **Single Structure**: ~30 seconds - 2 minutes per structure
-- **GPU Acceleration**: 5-10x faster than CPU
-- **Memory Requirements**: ~2GB per job
-- **Batch Processing**: Efficient parallel processing supported
-- **Sequence Recovery**: Typically 60-90% on benchmark datasets
+- **Single Structure**: about 6-8 seconds including model load on the tested T4
+- **Batch Throughput**: about 0.32 seconds per structure after model load
+- **CPU Comparison**: unavailable because the pinned implementation rejects CPU inference
+- **Memory Requirements**: about 2.2 GiB process RSS and about 1.1 GiB GPU allocation
+- **Batch Processing**: jobs are intentionally serialized on the single GPU
+- **Sequence Recovery**: 52.8% mean on the separately downloaded 279-structure
+  Zenodo test set at `temperature=1e-5`; results vary by benchmark subset
 
 ---
 
@@ -663,9 +693,11 @@ Based on [RhoDesign](https://github.com/ml4bio/RhoDesign): Deep Learning for RNA
 
 **Citation:**
 ```
-@article{rhodesign2024,
-  title={RhoDesign: Deep Learning for RNA Structure-to-Sequence Design},
-  authors={[Original Authors]},
-  year={2024}
+@article{wong2024deep,
+  title={Deep generative design of RNA aptamers using structural predictions},
+  author={Wong, Felix and He, Dongchen and Krishnan, Aarti and others},
+  journal={Nature Computational Science},
+  year={2024},
+  doi={10.1038/s43588-024-00720-6}
 }
 ```

@@ -32,7 +32,7 @@ try:
     from lib.io import save_fasta, save_json
     from lib.utils import set_random_seeds, seq_recovery_rate, SimpleAlphabet
     from lib.structure import load_structure_and_coords, validate_structure_data
-    from lib.model_contract import ModelArgs, load_checkpoint, resolve_cuda_device, run_model_sample, upstream_source_path
+    from lib.model_contract import build_model_args, load_checkpoint, resolve_cuda_device, run_model_sample, upstream_source_path
     from lib.config import build_effective_config
 except ImportError:
     # Fallback for running directly
@@ -41,7 +41,7 @@ except ImportError:
     save_fasta, save_json = rna_io.save_fasta, rna_io.save_json
     from utils import set_random_seeds, seq_recovery_rate, SimpleAlphabet
     from structure import load_structure_and_coords, validate_structure_data
-    from model_contract import ModelArgs, load_checkpoint, resolve_cuda_device, run_model_sample, upstream_source_path
+    from model_contract import build_model_args, load_checkpoint, resolve_cuda_device, run_model_sample, upstream_source_path
     from config import build_effective_config
 
 # ==============================================================================
@@ -53,12 +53,7 @@ DEFAULT_CONFIG = {
     "temperature": 1.0,
     "random_seed": 1,
     "max_sequence_length": 1000,
-    "model_args": {
-        # These will be loaded from the model or config
-        "d_model": 512,
-        "n_head": 4,
-        "n_layers": 3
-    }
+    "model_args": {}
 }
 
 # ==============================================================================
@@ -131,7 +126,7 @@ def run_structure_to_sequence_no_ss(
         print("=" * 70)
 
         # Initialize model components
-        model_args = ModelArgs()
+        model_args = build_model_args(config.get("model_args"))
         alphabet = Alphabet(['A', 'G', 'C', 'U', 'X'])
 
         # Load model
@@ -144,8 +139,8 @@ def run_structure_to_sequence_no_ss(
         if not checkpoint_path.exists():
             raise FileNotFoundError(
                 f"Model checkpoint not found: {checkpoint_path}. "
-                f"Please download from Google Drive: "
-                f"https://drive.google.com/drive/folders/1H3Itu6TTfaVErPH50Ly7rmQDxElH3JEz"
+                f"Please download the official archive from "
+                f"https://doi.org/10.5281/zenodo.13892413"
             )
 
         load_checkpoint(model, checkpoint_path, device)
@@ -204,11 +199,10 @@ def run_structure_to_sequence_no_ss(
             header = f"RhoDesign_prediction_no_SS_{pdb_name}_recovery_{recovery_rate:.3f}"
             save_fasta(predicted_seq, header, output_path)
 
-            # Save metadata
-            metadata_path = output_path.with_suffix('.json')
-            save_json(result["metadata"], metadata_path)
-
             result["output_file"] = str(output_path)
+            metadata_path = output_path.with_suffix('.json')
+            save_json(result, metadata_path)
+
             print(f"Results saved to: {output_path}")
 
         return result
@@ -233,11 +227,11 @@ def main():
                       help='Path to save output FASTA file')
     parser.add_argument('--config', '-c',
                       help='Path to configuration JSON file')
-    parser.add_argument('--device', type=int, default=DEFAULT_CONFIG["device"],
-                      help='CUDA device ID (RhoDesign CPU inference is unsupported)')
-    parser.add_argument('--temperature', type=float, default=DEFAULT_CONFIG["temperature"],
-                      help='Sampling temperature')
-    parser.add_argument('--checkpoint', default=DEFAULT_CONFIG["model_checkpoint"],
+    parser.add_argument('--device', type=int, default=None,
+                      help='CUDA device ID (default: 0; CPU inference is unsupported)')
+    parser.add_argument('--temperature', type=float, default=None,
+                      help='Sampling temperature (default: 1.0)')
+    parser.add_argument('--checkpoint', default=None,
                       help='Path to model checkpoint file')
 
     args = parser.parse_args()
@@ -250,9 +244,13 @@ def main():
 
     # Override with CLI arguments
     config_overrides = {
-        "device": args.device,
-        "temperature": args.temperature,
-        "model_checkpoint": args.checkpoint
+        key: value
+        for key, value in {
+            "device": args.device,
+            "temperature": args.temperature,
+            "model_checkpoint": args.checkpoint,
+        }.items()
+        if value is not None
     }
 
     # Run
@@ -270,7 +268,7 @@ def main():
         if result['output_file']:
             print(f"   Output saved to: {result['output_file']}")
 
-        return result
+        return 0
 
     except Exception as e:
         print(f"\n❌ Error: {e}", file=sys.stderr)

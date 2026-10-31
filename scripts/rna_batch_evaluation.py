@@ -36,7 +36,7 @@ try:
     from lib.io import save_fasta, save_json, load_json
     from lib.utils import set_random_seeds, seq_recovery_rate, SimpleAlphabet
     from lib.structure import load_structure_and_coords, load_secondary_structure, validate_structure_data
-    from lib.model_contract import ModelArgs, load_checkpoint, resolve_cuda_device, run_model_sample, upstream_source_path
+    from lib.model_contract import build_model_args, load_checkpoint, resolve_cuda_device, run_model_sample, upstream_source_path
     from lib.config import build_effective_config
 except ImportError:
     # Fallback for running directly
@@ -45,7 +45,7 @@ except ImportError:
     save_fasta, save_json, load_json = rna_io.save_fasta, rna_io.save_json, rna_io.load_json
     from utils import set_random_seeds, seq_recovery_rate, SimpleAlphabet
     from structure import load_structure_and_coords, load_secondary_structure, validate_structure_data
-    from model_contract import ModelArgs, load_checkpoint, resolve_cuda_device, run_model_sample, upstream_source_path
+    from model_contract import build_model_args, load_checkpoint, resolve_cuda_device, run_model_sample, upstream_source_path
     from config import build_effective_config
 
 # ==============================================================================
@@ -224,7 +224,7 @@ def run_batch_evaluation(
         print("=" * 50)
 
         # Initialize model components
-        model_args = ModelArgs()
+        model_args = build_model_args(config.get("model_args"))
         alphabet = Alphabet(['A', 'G', 'C', 'U', 'X'])
 
         # Load model
@@ -237,8 +237,8 @@ def run_batch_evaluation(
         if not checkpoint_path.exists():
             raise FileNotFoundError(
                 f"Model checkpoint not found: {checkpoint_path}. "
-                f"Please download from Google Drive: "
-                f"https://drive.google.com/drive/folders/1H3Itu6TTfaVErPH50Ly7rmQDxElH3JEz"
+                f"Please download the official archive from "
+                f"https://doi.org/10.5281/zenodo.13892413"
             )
 
         load_checkpoint(model, checkpoint_path, device)
@@ -369,11 +369,11 @@ def main():
                       help='Path to save batch results JSON file')
     parser.add_argument('--config', '-c',
                       help='Path to configuration JSON file')
-    parser.add_argument('--device', type=int, default=DEFAULT_CONFIG["device"],
-                      help='CUDA device ID (RhoDesign CPU inference is unsupported)')
-    parser.add_argument('--temperature', type=float, default=DEFAULT_CONFIG["temperature"],
-                      help='Sampling temperature')
-    parser.add_argument('--checkpoint', default=DEFAULT_CONFIG["model_checkpoint"],
+    parser.add_argument('--device', type=int, default=None,
+                      help='CUDA device ID (default: 0; CPU inference is unsupported)')
+    parser.add_argument('--temperature', type=float, default=None,
+                      help='Sampling temperature (default: 1.0)')
+    parser.add_argument('--checkpoint', default=None,
                       help='Path to model checkpoint file')
     parser.add_argument('--max_files', type=int,
                       help='Maximum number of files to process (for testing)')
@@ -387,9 +387,13 @@ def main():
 
     # Override with CLI arguments
     config_overrides = {
-        "device": args.device,
-        "temperature": args.temperature,
-        "model_checkpoint": args.checkpoint
+        key: value
+        for key, value in {
+            "device": args.device,
+            "temperature": args.temperature,
+            "model_checkpoint": args.checkpoint,
+        }.items()
+        if value is not None
     }
     if args.max_files:
         config_overrides["max_files"] = args.max_files
@@ -414,7 +418,7 @@ def main():
         if result['output_file']:
             print(f"   Results saved to: {result['output_file']}")
 
-        return result
+        return 0
 
     except Exception as e:
         print(f"\n❌ Error: {e}", file=sys.stderr)

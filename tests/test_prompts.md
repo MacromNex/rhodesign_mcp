@@ -69,12 +69,21 @@ Use predict_rna_sequence_no_ss with pdb_file "examples/data/2zh6_B.pdb"
 #### Test 2.3: With Custom Parameters
 **Prompt:**
 ```
-Run predict_rna_sequence_with_ss on examples/data/2zh6_B.pdb with ss_file examples/data/2zh6_B.npy, temperature 0.8, and device -1 (CPU)
+Run predict_rna_sequence_with_ss on examples/data/2zh6_B.pdb with ss_file examples/data/2zh6_B.npy, temperature 0.8, and device 0
 ```
 
 **Expected Behavior:**
 - Should use custom temperature parameter
-- Should explicitly use CPU (device -1)
+- Should use the required CUDA device
+
+#### Test 2.3b: Reject CPU
+**Prompt:**
+```
+Run predict_rna_sequence_with_ss with device -1
+```
+
+**Expected Response:**
+- Structured error explaining that CPU inference is unsupported
 
 #### Test 2.4: Error Handling - Invalid File
 **Prompt:**

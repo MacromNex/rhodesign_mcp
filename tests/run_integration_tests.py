@@ -91,6 +91,22 @@ class MCPTestRunner:
             "timestamp": datetime.now().isoformat()
         })
 
+    def wait_for_job(self, job_id: str, timeout: float = 180.0) -> Dict[str, Any]:
+        """Poll a submitted job until it reaches a terminal state."""
+        deadline = time.monotonic() + timeout
+        status = {}
+        while time.monotonic() < deadline:
+            status = tool_fn(get_job_status)(job_id)
+            state = status.get("status")
+            if state in {"completed", "failed", "cancelled"}:
+                return status
+            if state == "error":
+                return status
+            time.sleep(0.5)
+        status = dict(status)
+        status["timeout"] = True
+        return status
+
     def test_server_startup(self) -> bool:
         """Test that MCP server starts and imports correctly."""
         self.log("Testing server startup...")
@@ -345,9 +361,8 @@ class MCPTestRunner:
             job_status = status_result.get("status")
             self.log(f"  Job status: {job_status}")
 
-            # 3. Wait a bit and check again (job may complete quickly or fail due to dependencies)
-            time.sleep(2)
-            final_status = tool_fn(get_job_status)(job_id)
+            # 3. Wait for a terminal state; "running" is not a pass.
+            final_status = self.wait_for_job(job_id)
             final_job_status = final_status.get("status")
 
             self.log(f"  Final job status: {final_job_status}")
@@ -355,10 +370,26 @@ class MCPTestRunner:
             # 4. Test get_job_log regardless of status
             log_result = tool_fn(get_job_log)(job_id, tail=20)
 
-            # 5. If job completed successfully, try to get results
-            result_data = None
-            if final_job_status == "completed":
-                result_data = tool_fn(get_job_result)(job_id)
+            if final_job_status != "completed":
+                self.record_test("submit_workflow", "failed", {
+                    "submit": result,
+                    "initial_status": status_result,
+                    "final_status": final_status,
+                    "log": log_result,
+                })
+                return False
+
+            # 5. A completed job must expose a valid result artifact.
+            result_data = tool_fn(get_job_result)(job_id)
+            if result_data.get("status") != "success":
+                self.record_test("submit_workflow", "failed", {
+                    "submit": result,
+                    "initial_status": status_result,
+                    "final_status": final_status,
+                    "log": log_result,
+                    "result": result_data,
+                })
+                return False
 
             self.record_test("submit_workflow", "passed", {
                 "submit": result,
@@ -394,9 +425,31 @@ class MCPTestRunner:
                 job_id = result.get("job_id")
                 if job_id:
                     self.job_ids.append(job_id)
+                    final_status = self.wait_for_job(job_id)
+                    if final_status.get("status") != "completed":
+                        self.record_test("batch_processing", "failed", {
+                            "submit": result,
+                            "final_status": final_status,
+                            "log": tool_fn(get_job_log)(job_id, tail=100),
+                        })
+                        return False
+                    result_data = tool_fn(get_job_result)(job_id)
+                    if result_data.get("status") != "success":
+                        self.record_test("batch_processing", "failed", {
+                            "submit": result,
+                            "final_status": final_status,
+                            "result": result_data,
+                        })
+                        return False
+                    self.record_test("batch_processing", "passed", {
+                        "submit": result,
+                        "final_status": final_status,
+                        "result": result_data,
+                    })
+                    return True
 
-                self.record_test("batch_processing", "passed", result)
-                return True
+                self.record_test("batch_processing", "failed", result)
+                return False
             else:
                 self.record_test("batch_processing", "failed", result)
                 return False
@@ -411,11 +464,17 @@ class MCPTestRunner:
 
         for job_id in self.job_ids:
             try:
-                # Try to cancel job (in case it's still running)
-                cancel_result = cancel_job(job_id)
-                self.log(f"  Cleanup job {job_id}: {cancel_result.get('status', 'unknown')}")
+                status = tool_fn(get_job_status)(job_id)
+                if status.get("status") in {"completed", "failed", "cancelled"}:
+                    self.log(f"  Cleanup job {job_id}: already {status['status']}")
+                    continue
+                cancel_result = tool_fn(cancel_job)(job_id)
+                if cancel_result.get("status") != "success":
+                    raise RuntimeError(cancel_result.get("error", cancel_result))
+                self.log(f"  Cleanup job {job_id}: cancelled")
             except Exception as e:
                 self.log(f"  Failed to cleanup job {job_id}: {e}")
+                self.record_issue(f"Failed to cleanup job {job_id}: {e}", "critical")
 
     def generate_report(self) -> str:
         """Generate comprehensive test report."""

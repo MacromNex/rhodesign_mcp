@@ -130,12 +130,16 @@ The `examples/data/` directory contains example data:
 
 **Environment**: All scripts must be run in the `./env_py39` environment (Python 3.9) with PyTorch and RhoDesign dependencies.
 
-**Model Checkpoints**: Download from Google Drive:
-- [RhoDesign Model Checkpoints](https://drive.google.com/drive/folders/1H3Itu6TTfaVErPH50Ly7rmQDxElH3JEz?usp=sharing)
+**Model Checkpoints**: Download the author-published archive:
+- [RhoDesign Zenodo record](https://doi.org/10.5281/zenodo.13892413)
 
 Required checkpoints:
 - `checkpoint/ss_apexp_best.pth` - Model with secondary structure constraints
 - `checkpoint/no_ss_apexp_best.pth` - Model without secondary structure constraints
+
+The full 279-pair benchmark is not bundled in this repository. Extract
+`test/` and `test_ss/` from the Zenodo archive and substitute their absolute
+paths in batch commands.
 
 **Hardware**: GPU recommended for faster inference (CUDA support required)
 
@@ -146,7 +150,7 @@ Required checkpoints:
    mamba activate ./env_py39
    ```
 
-2. **Download model checkpoints** from Google Drive and place in `checkpoint/` directory
+2. **Download and extract model checkpoints** from Zenodo into `checkpoint/`
 
 3. **Run a simple example:**
    ```bash
@@ -165,6 +169,6 @@ Required checkpoints:
 ## Troubleshooting
 
 - **Import errors**: Ensure you're using the `./env_py39` environment
-- **Missing checkpoints**: Download from Google Drive link above
+- **Missing checkpoints**: Download from the Zenodo record above
 - **CUDA errors**: Verify driver, device visibility, and the selected CUDA device; CPU fallback is unavailable
 - **File not found**: Check paths to input files and model checkpoints

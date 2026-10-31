@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,26 @@ class ModelArgs:
         self.encoder_normalize_before = False
         self.no_encoder_attn = False
         self.encoder_learned_pos = False
+
+
+def build_model_args(overrides: Any = None) -> ModelArgs:
+    """Build pinned model arguments with validated config overrides."""
+    args = ModelArgs()
+    if overrides is None:
+        return args
+    if not isinstance(overrides, dict):
+        raise ValueError("model.args must be an object")
+    for key, value in overrides.items():
+        if not hasattr(args, key):
+            raise ValueError(f"unsupported model.args field: {key}")
+        setattr(args, key, value)
+    return args
+
+
+OFFICIAL_CHECKPOINT_SHA256 = {
+    "no_ss_apexp_best.pth": "2302a4590c9757dbe6c54ff9e2a44bb4fdfabe1c85ceb7a023f831a44c01a16e",
+    "ss_apexp_best.pth": "76abc22688799c4aec17c86725f3d8c63f4c148cc346e9300d859d1e22098bad",
+}
 
 
 def resolve_cuda_device(
@@ -102,10 +123,21 @@ def load_checkpoint(model: Any, checkpoint_path: Any, device: Any) -> None:
     """Load a state dict with restricted unpickling when supported by torch."""
     import torch
 
-    if not hasattr(torch, "__version__") or torch.__version__ < "2.0":
+    checkpoint_path = Path(checkpoint_path)
+    digest = hashlib.sha256(checkpoint_path.read_bytes()).hexdigest()
+    expected = OFFICIAL_CHECKPOINT_SHA256.get(checkpoint_path.name)
+    version = tuple(int(part) for part in torch.__version__.split("+")[0].split(".")[:2])
+    if expected and digest != expected:
         raise RuntimeError(
-            "Safe checkpoint loading requires torch>=2.0 with weights_only=True; "
-            "refusing arbitrary pickle deserialization on this runtime"
+            f"official checkpoint checksum mismatch for {checkpoint_path.name}"
         )
-    state = torch.load(checkpoint_path, map_location=device, weights_only=True)
+    if version >= (2, 0):
+        state = torch.load(checkpoint_path, map_location=device, weights_only=True)
+    elif expected:
+        state = torch.load(checkpoint_path, map_location=device)
+    else:
+        raise RuntimeError(
+            "Torch < 2.0 cannot use weights_only=True; only checksum-pinned "
+            "official checkpoints are accepted on this runtime"
+        )
     model.load_state_dict(state, strict=True)

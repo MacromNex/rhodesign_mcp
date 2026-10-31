@@ -25,17 +25,22 @@
   "model_checkpoints": {
     "with_ss": {
       "path": "checkpoint/ss_apexp_best.pth",
-      "url": "https://drive.google.com/drive/folders/1H3Itu6TTfaVErPH50Ly7rmQDxElH3JEz",
+      "url": "https://doi.org/10.5281/zenodo.13892413",
       "description": "Model with secondary structure constraints"
     },
     "no_ss": {
       "path": "checkpoint/no_ss_apexp_best.pth",
-      "url": "https://drive.google.com/drive/folders/1H3Itu6TTfaVErPH50Ly7rmQDxElH3JEz",
+      "url": "https://doi.org/10.5281/zenodo.13892413",
       "description": "Model without secondary structure constraints"
     }
   },
 
-  "default_inference": {
+  "model": {
+    "checkpoint": "checkpoint/ss_apexp_best.pth",
+    "type": "with_secondary_structure"
+  },
+
+  "inference": {
     "device": 0,
     "temperature": 1.0,
     "random_seed": 1,

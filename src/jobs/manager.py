@@ -7,12 +7,13 @@ import threading
 import re
 from pathlib import Path
 from datetime import datetime
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Union
 from enum import Enum
 from loguru import logger
 import os
 import signal
 import shutil
+import tempfile
 
 
 class JobStatus(Enum):
@@ -36,10 +37,27 @@ def validate_job_id(job_id: str) -> str:
 class JobManager:
     """Manages asynchronous job execution."""
 
-    def __init__(self, jobs_dir: Path = None, python_path: Optional[Path] = None):
+    def __init__(
+        self,
+        jobs_dir: Path = None,
+        python_path: Optional[Path] = None,
+        output_root: Optional[Path] = None,
+    ):
         self.jobs_dir = jobs_dir or Path(__file__).parent.parent.parent / "jobs"
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
-        self.python_path = python_path or Path(__file__).parent.parent.parent / "env_py39" / "bin" / "python"
+        configured_output_root = output_root or os.environ.get(
+            "RHO_DESIGN_OUTPUT_ROOT", str(self.jobs_dir)
+        )
+        self.output_root = Path(configured_output_root).resolve()
+        self.output_root.mkdir(parents=True, exist_ok=True)
+        default_python = Path(__file__).parent.parent.parent / "env_py39" / "bin" / "python"
+        self.python_path = python_path or Path(
+            os.environ.get("RHO_DESIGN_PYTHON", str(default_python))
+        )
+        self._job_slots = threading.BoundedSemaphore(1)
+        self._state_lock = threading.Lock()
+        self._metadata_lock = threading.RLock()
+        self._cancelled_jobs = set()
         self._running_jobs: Dict[str, subprocess.Popen] = {}
         self._job_threads: Dict[str, threading.Thread] = {}
 
@@ -64,7 +82,6 @@ class JobManager:
         """
         job_id = str(uuid.uuid4())[:8]
         job_dir = self.jobs_dir / job_id
-        job_dir.mkdir(parents=True, exist_ok=True)
         resolved_args = self._resolve_value(args, job_id, job_dir)
         resolved_extra_args = [
             self._resolve_value(value, job_id, job_dir) for value in (extra_args or [])
@@ -73,11 +90,16 @@ class JobManager:
             str(self._resolve_value(value, job_id, job_dir))
             for value in (artifact_paths or [])
         ]
+        for artifact_path in resolved_artifact_paths:
+            self._validate_artifact_path(artifact_path)
         archived_names = [
             Path(path).name for path in resolved_artifact_paths
         ] or [Path(name).name for name in (expected_artifacts or [])]
+        for artifact_name in archived_names:
+            self._validate_artifact_name(artifact_name)
 
         # Save job metadata
+        job_dir.mkdir(parents=True, exist_ok=True)
         metadata = {
             "job_id": job_id,
             "job_name": job_name or f"job_{job_id}",
@@ -126,11 +148,51 @@ class JobManager:
             ]
         return value
 
+    def _confined_output_path(self, requested: Union[str, Path]) -> Path:
+        candidate = Path(requested)
+        if not candidate.is_absolute():
+            candidate = self.output_root / candidate
+        resolved = candidate.resolve()
+        root = self.output_root.resolve()
+        if resolved != root and root not in resolved.parents:
+            raise ValueError(
+                f"output path must stay under {root}: {resolved}"
+            )
+        return resolved
+
+    def output_dir_path(self, output_dir: Optional[str]) -> str:
+        """Resolve a caller output directory within the configured output root."""
+        if not output_dir:
+            return "{job_dir}/output"
+        return str(self._confined_output_path(output_dir))
+
+    def validate_output_file(self, output_file: Union[str, Path]) -> str:
+        """Validate an explicit output file name and location."""
+        resolved = self._confined_output_path(output_file)
+        if resolved.name in {"metadata.json", "job.log"}:
+            raise ValueError(f"reserved output filename: {resolved.name}")
+        return str(resolved)
+
+    def _validate_artifact_path(self, artifact_path: Union[str, Path]) -> None:
+        resolved = Path(artifact_path).resolve()
+        job_root = self.jobs_dir.resolve()
+        output_root = self.output_root.resolve()
+        if job_root not in resolved.parents and output_root not in resolved.parents:
+            raise ValueError(
+                "artifact path must stay under the job or output root: "
+                f"{resolved}"
+            )
+        self._validate_artifact_name(resolved.name)
+
     @staticmethod
-    def output_path(output_dir: Optional[str], suffix: str) -> str:
+    def _validate_artifact_name(artifact_name: str) -> None:
+        if artifact_name in {"metadata.json", "job.log"}:
+            raise ValueError(f"reserved artifact filename: {artifact_name}")
+
+    def output_path(self, output_dir: Optional[str], suffix: str) -> str:
         """Return a placeholder path that submit_job resolves after allocating a job."""
         if output_dir:
-            return str(Path(output_dir) / f"result{suffix}")
+            return str(self._confined_output_path(output_dir) / f"result{suffix}")
         return "{job_dir}/result" + suffix
 
     def _start_job(
@@ -144,7 +206,17 @@ class JobManager:
         artifact_paths: List[str],
     ):
         """Start job execution in background thread."""
-        def run_job():
+        def run_job_locked():
+            with self._state_lock:
+                if job_id in self._cancelled_jobs:
+                    metadata = self._load_metadata(job_id)
+                    metadata["status"] = JobStatus.CANCELLED.value
+                    metadata["completed_at"] = datetime.now().isoformat()
+                    self._save_metadata(job_id, metadata)
+                    self._job_threads.pop(job_id, None)
+                    self._cancelled_jobs.discard(job_id)
+                    return
+
             metadata = self._load_metadata(job_id)
             metadata["status"] = JobStatus.RUNNING.value
             metadata["started_at"] = datetime.now().isoformat()
@@ -188,14 +260,18 @@ class JobManager:
                 # Run script
                 log_file = job_dir / "job.log"
                 with open(log_file, 'w') as log:
-                    process = subprocess.Popen(
-                        cmd,
-                        stdout=log,
-                        stderr=subprocess.STDOUT,
-                        cwd=str(project_root),
-                        env=env
-                    )
-                    self._running_jobs[job_id] = process
+                    with self._state_lock:
+                        if job_id in self._cancelled_jobs:
+                            metadata["status"] = JobStatus.CANCELLED.value
+                            return
+                        process = subprocess.Popen(
+                            cmd,
+                            stdout=log,
+                            stderr=subprocess.STDOUT,
+                            cwd=str(project_root),
+                            env=env
+                        )
+                        self._running_jobs[job_id] = process
 
                     logger.info(f"Job {job_id} started with PID {process.pid}")
                     logger.info(f"Command: {' '.join(cmd)}")
@@ -229,17 +305,32 @@ class JobManager:
                     logger.error(f"Job {job_id} failed with code {return_code}")
 
             except Exception as e:
-                metadata["status"] = JobStatus.FAILED.value
-                metadata["error"] = str(e)
+                with self._state_lock:
+                    cancellation_requested = job_id in self._cancelled_jobs
+                if cancellation_requested:
+                    metadata["status"] = JobStatus.CANCELLED.value
+                    metadata["error"] = None
+                else:
+                    metadata["status"] = JobStatus.FAILED.value
+                    metadata["error"] = str(e)
                 log_path = job_dir / "job.log"
                 log_path.write_text(f"{type(e).__name__}: {e}\n", encoding="utf-8")
                 logger.error(f"Job {job_id} failed: {e}")
 
             finally:
-                metadata["completed_at"] = datetime.now().isoformat()
-                self._save_metadata(job_id, metadata)
-                self._running_jobs.pop(job_id, None)
-                self._job_threads.pop(job_id, None)
+                with self._state_lock:
+                    if job_id in self._cancelled_jobs:
+                        metadata["status"] = JobStatus.CANCELLED.value
+                        metadata["error"] = None
+                    metadata["completed_at"] = datetime.now().isoformat()
+                    self._save_metadata(job_id, metadata)
+                    self._running_jobs.pop(job_id, None)
+                    self._job_threads.pop(job_id, None)
+                    self._cancelled_jobs.discard(job_id)
+
+        def run_job():
+            with self._job_slots:
+                run_job_locked()
 
         # Start thread
         thread = threading.Thread(target=run_job, daemon=True)
@@ -350,43 +441,32 @@ class JobManager:
             validate_job_id(job_id)
         except ValueError as e:
             return {"status": "error", "error": str(e)}
-        # Check if job is running
-        if job_id in self._running_jobs:
-            process = self._running_jobs[job_id]
-            try:
-                # Try graceful termination first
-                process.terminate()
 
-                # Wait a bit for graceful shutdown
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    # Force kill if it doesn't shut down gracefully
-                    process.kill()
-                    process.wait()
-
-                # Update metadata
-                metadata = self._load_metadata(job_id)
-                if metadata:
-                    metadata["status"] = JobStatus.CANCELLED.value
-                    metadata["completed_at"] = datetime.now().isoformat()
-                    self._save_metadata(job_id, metadata)
-
-                return {"status": "success", "message": f"Job {job_id} cancelled"}
-
-            except Exception as e:
-                return {"status": "error", "error": f"Failed to cancel job: {e}"}
-
-        # Check if job exists but isn't running
-        metadata = self._load_metadata(job_id)
-        if metadata:
+        with self._state_lock:
+            metadata = self._load_metadata(job_id)
+            if not metadata:
+                return {"status": "error", "error": f"Job {job_id} not found"}
             current_status = metadata.get("status")
             if current_status in [JobStatus.COMPLETED.value, JobStatus.FAILED.value, JobStatus.CANCELLED.value]:
                 return {"status": "error", "error": f"Job {job_id} already {current_status}"}
-            else:
-                return {"status": "error", "error": f"Job {job_id} not running (status: {current_status})"}
+            self._cancelled_jobs.add(job_id)
+            metadata["status"] = JobStatus.CANCELLED.value
+            metadata["completed_at"] = datetime.now().isoformat()
+            self._save_metadata(job_id, metadata)
+            process = self._running_jobs.get(job_id)
 
-        return {"status": "error", "error": f"Job {job_id} not found"}
+        if process is not None:
+            try:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+            except Exception as e:
+                return {"status": "error", "error": f"Failed to cancel job: {e}"}
+
+        return {"status": "success", "message": f"Job {job_id} cancelled"}
 
     def list_jobs(self, status: Optional[str] = None) -> Dict[str, Any]:
         """List all jobs, optionally filtered by status."""
@@ -446,11 +526,26 @@ class JobManager:
         validate_job_id(job_id)
         meta_file = self.jobs_dir / job_id / "metadata.json"
         meta_file.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            with open(meta_file, 'w') as f:
-                json.dump(metadata, f, indent=2)
-        except Exception as e:
-            logger.error(f"Failed to save metadata for job {job_id}: {e}")
+        with self._metadata_lock:
+            temp_path = None
+            try:
+                fd, temp_path = tempfile.mkstemp(
+                    prefix="metadata.", suffix=".tmp", dir=str(meta_file.parent)
+                )
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    json.dump(metadata, handle, indent=2)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(temp_path, meta_file)
+                temp_path = None
+            except Exception as e:
+                logger.error(f"Failed to save metadata for job {job_id}: {e}")
+            finally:
+                if temp_path:
+                    try:
+                        os.unlink(temp_path)
+                    except FileNotFoundError:
+                        pass
 
     def _load_metadata(self, job_id: str) -> Optional[Dict]:
         """Load job metadata from disk."""
@@ -459,12 +554,13 @@ class JobManager:
         except ValueError:
             return None
         meta_file = self.jobs_dir / job_id / "metadata.json"
-        if meta_file.exists():
-            try:
-                with open(meta_file) as f:
-                    return json.load(f)
-            except Exception as e:
-                logger.error(f"Failed to load metadata for job {job_id}: {e}")
+        with self._metadata_lock:
+            if meta_file.exists():
+                try:
+                    with open(meta_file, encoding="utf-8") as handle:
+                        return json.load(handle)
+                except Exception as e:
+                    logger.error(f"Failed to load metadata for job {job_id}: {e}")
         return None
 
 

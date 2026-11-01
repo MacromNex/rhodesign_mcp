@@ -204,7 +204,7 @@ python scripts/rna_batch_evaluation.py \
 ```bash
 # Install MCP server for Claude Code
 mamba activate ./env
-fastmcp install src/server.py --name RhoDesign
+fastmcp install claude-code src/server.py --name RhoDesign
 ```
 
 ### Option 2: Manual Installation for Claude Code
@@ -515,7 +515,7 @@ claude mcp add RhoDesign -- $(pwd)/env/bin/python $(pwd)/src/server.py
 ```bash
 # Test server directly
 mamba activate ./env
-python src/server.py --help
+python -c "import sys; sys.path.insert(0, 'src'); import server; print('RhoDesign server import OK')"
 ```
 
 ### Model Issues

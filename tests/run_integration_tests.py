@@ -525,7 +525,7 @@ class MCPTestRunner:
             self.test_utility_tools()
             self.test_job_management()
 
-            if not quick:
+            if not quick and specific_tool is None:
                 # More comprehensive tests
                 self.test_sync_tools()
                 self.test_submit_api_workflow()
@@ -575,19 +575,24 @@ class MCPTestRunner:
         self.log(f"Testing specific tool: {tool_name}")
 
         try:
-            if tool_name == "predict_rna_sequence_with_ss":
+            tools = {
+                "predict_rna_sequence_with_ss": predict_rna_sequence_with_ss,
+                "predict_rna_sequence_no_ss": predict_rna_sequence_no_ss,
+                "get_example_data": get_example_data,
+                "list_jobs": list_jobs,
+            }
+            tool = tools.get(tool_name)
+            if tool is None:
+                result = {"status": "error", "error": f"Unknown tool: {tool_name}"}
+            elif tool_name == "predict_rna_sequence_with_ss":
                 pdb_file = str(self.test_data_dir / "2zh6_B.pdb")
                 ss_file = str(self.test_data_dir / "2zh6_B.npy")
-                result = mcp.call_tool(tool_name, {"pdb_file": pdb_file, "ss_file": ss_file})
+                result = tool_fn(tool)(pdb_file=pdb_file, ss_file=ss_file)
             elif tool_name == "predict_rna_sequence_no_ss":
                 pdb_file = str(self.test_data_dir / "2zh6_B.pdb")
-                result = mcp.call_tool(tool_name, {"pdb_file": pdb_file})
-            elif tool_name == "get_example_data":
-                result = mcp.call_tool(tool_name, {})
-            elif tool_name == "list_jobs":
-                result = mcp.call_tool(tool_name, {})
+                result = tool_fn(tool)(pdb_file=pdb_file)
             else:
-                result = {"status": "error", "error": f"Unknown tool: {tool_name}"}
+                result = tool_fn(tool)()
 
             if result.get("status") == "error":
                 self.record_test(f"specific_tool_{tool_name}", "failed", result)

@@ -145,15 +145,15 @@ Configurations include environment requirements:
 
 1. **Copy a base configuration**:
    ```bash
-   cp configs/structure_to_sequence_with_ss_config.json configs/my_config.json
+   cp configs/structure_to_sequence_with_ss_config.json /tmp/rhodesign_my_config.json
    ```
 
 2. **Modify parameters**:
    ```json
    {
      "inference": {
-       "device": 0,        // Use GPU
-       "temperature": 0.5  // Lower temperature for more conservative predictions
+       "device": 0,
+       "temperature": 0.5
      }
    }
    ```
@@ -161,7 +161,7 @@ Configurations include environment requirements:
 3. **Use with script**:
    ```bash
    python scripts/rna_structure_to_sequence_with_ss.py \
-       --config configs/my_config.json \
+       --config /tmp/rhodesign_my_config.json \
        --pdb my_structure.pdb \
        --ss my_structure.npy
    ```

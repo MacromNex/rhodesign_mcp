@@ -1063,6 +1063,51 @@ def test_integration_runner_unwraps_fastmcp_function_tools():
     assert result["total_files"] == 3
 
 
+def test_integration_runner_specific_tool_executes_imported_function():
+    from tests.run_integration_tests import MCPTestRunner
+
+    runner = MCPTestRunner()
+    runner.test_specific_tool("get_example_data")
+    result = runner.results["tests"]["specific_tool_get_example_data"]
+    assert result["status"] == "passed", result
+
+
+def test_integration_runner_specific_tool_skips_broad_gpu_suite(
+    monkeypatch, tmp_path
+):
+    from tests.run_integration_tests import MCPTestRunner
+
+    runner = MCPTestRunner()
+    calls = []
+    monkeypatch.setenv("RHO_DESIGN_TEST_REPORT", str(tmp_path / "report.json"))
+    monkeypatch.setattr(runner, "test_server_startup", lambda: True)
+    monkeypatch.setattr(
+        runner, "test_example_data_availability", lambda: True
+    )
+    monkeypatch.setattr(
+        runner, "test_utility_tools", lambda: calls.append("utility") or True
+    )
+    monkeypatch.setattr(
+        runner, "test_job_management", lambda: calls.append("jobs") or True
+    )
+    for name in (
+        "test_sync_tools",
+        "test_submit_api_workflow",
+        "test_batch_processing",
+    ):
+        monkeypatch.setattr(
+            runner, name, lambda name=name: calls.append(name) or True
+        )
+    monkeypatch.setattr(
+        runner,
+        "test_specific_tool",
+        lambda name: calls.append(f"specific:{name}"),
+    )
+
+    runner.run_all_tests(quick=False, specific_tool="get_example_data")
+    assert calls == ["utility", "jobs", "specific:get_example_data"]
+
+
 def test_integration_runner_writes_reports_outside_repository():
     from tests.run_integration_tests import default_report_path
 
@@ -1080,6 +1125,17 @@ def test_historical_reports_are_removed_from_tracked_tree():
     readme = (PROJECT_ROOT / "reports" / "README.md").read_text()
     assert "removed on 2026-11-01" in readme
     assert "withdrawn pass/readiness claims" in readme
+
+
+def test_readme_commands_match_current_cli_and_existing_paths():
+    readme = (PROJECT_ROOT / "README.md").read_text()
+    configs = (PROJECT_ROOT / "configs" / "README.md").read_text()
+    scripts = (PROJECT_ROOT / "scripts" / "README.md").read_text()
+    assert "fastmcp install claude-code src/server.py --name RhoDesign" in readme
+    assert "python src/server.py --help" not in readme
+    assert "configs/custom_config.json" not in scripts
+    assert "/tmp/rhodesign_my_config.json" in configs
+    assert "// Use GPU" not in configs
 
 
 def test_config_utility_reports_embedded_descriptions():

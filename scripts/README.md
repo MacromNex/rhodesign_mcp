@@ -62,7 +62,7 @@ python scripts/rna_batch_evaluation.py \
 python scripts/rna_structure_to_sequence_with_ss.py \
     --pdb examples/data/2zh6_B.pdb \
     --ss examples/data/2zh6_B.npy \
-    --config configs/custom_config.json
+    --config configs/structure_to_sequence_with_ss_config.json
 ```
 
 ## Shared Library
@@ -155,6 +155,6 @@ Test with provided example data:
 python scripts/rna_structure_to_sequence_with_ss.py \
     --pdb examples/data/2zh6_B.pdb \
     --ss examples/data/2zh6_B.npy \
-    --output test_output.fasta \
+    --output /tmp/rhodesign_test_output.fasta \
     --device 0
 ```

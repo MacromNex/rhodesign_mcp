@@ -41,15 +41,17 @@ class JobManager:
         self,
         jobs_dir: Path = None,
         python_path: Optional[Path] = None,
-        output_root: Optional[Path] = None,
     ):
-        self.jobs_dir = jobs_dir or Path(__file__).parent.parent.parent / "jobs"
+        requested_jobs_dir = jobs_dir or Path(__file__).parent.parent.parent / "jobs"
+        requested_jobs_dir.mkdir(parents=True, exist_ok=True)
+        self.jobs_dir = requested_jobs_dir.resolve()
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
-        configured_output_root = output_root or os.environ.get(
-            "RHO_DESIGN_OUTPUT_ROOT", str(self.jobs_dir)
-        )
-        self.output_root = Path(configured_output_root).resolve()
-        self.output_root.mkdir(parents=True, exist_ok=True)
+        jobs_stat = self.jobs_dir.stat()
+        if jobs_stat.st_uid != os.geteuid() or jobs_stat.st_mode & 0o022:
+            raise PermissionError(
+                f"jobs directory must be owned by the server user and not "
+                f"group/other writable: {self.jobs_dir}"
+            )
         default_python = Path(__file__).parent.parent.parent / "env_py39" / "bin" / "python"
         self.python_path = python_path or Path(
             os.environ.get("RHO_DESIGN_PYTHON", str(default_python))
@@ -99,7 +101,10 @@ class JobManager:
             self._validate_artifact_name(artifact_name)
 
         # Save job metadata
-        job_dir.mkdir(parents=True, exist_ok=True)
+        job_dir.mkdir(mode=0o700, parents=False, exist_ok=False)
+        job_stat = job_dir.stat()
+        if job_stat.st_uid != os.geteuid() or job_stat.st_mode & 0o077:
+            raise PermissionError(f"unsafe job directory permissions: {job_dir}")
         metadata = {
             "job_id": job_id,
             "job_name": job_name or f"job_{job_id}",
@@ -148,39 +153,29 @@ class JobManager:
             ]
         return value
 
-    def _confined_output_path(self, requested: Union[str, Path]) -> Path:
-        candidate = Path(requested)
-        if not candidate.is_absolute():
-            candidate = self.output_root / candidate
-        resolved = candidate.resolve()
-        root = self.output_root.resolve()
-        if resolved != root and root not in resolved.parents:
-            raise ValueError(
-                f"output path must stay under {root}: {resolved}"
-            )
-        return resolved
-
     def output_dir_path(self, output_dir: Optional[str]) -> str:
-        """Resolve a caller output directory within the configured output root."""
+        """Return a job-local output directory from a relative caller hint."""
         if not output_dir:
             return "{job_dir}/output"
-        return str(self._confined_output_path(output_dir))
+        requested = Path(output_dir)
+        if requested.is_absolute() or ".." in requested.parts:
+            raise ValueError("output_dir must be a relative path without '..'")
+        return "{job_dir}/output/" + requested.as_posix()
 
     def validate_output_file(self, output_file: Union[str, Path]) -> str:
-        """Validate an explicit output file name and location."""
-        resolved = self._confined_output_path(output_file)
-        if resolved.name in {"metadata.json", "job.log"}:
-            raise ValueError(f"reserved output filename: {resolved.name}")
-        return str(resolved)
+        """Return a job-local output file from a basename-only caller hint."""
+        requested = Path(output_file)
+        if requested.is_absolute() or len(requested.parts) != 1:
+            raise ValueError("output_file must be a basename without directories")
+        self._validate_artifact_name(requested.name)
+        return "{job_dir}/" + requested.name
 
     def _validate_artifact_path(self, artifact_path: Union[str, Path]) -> None:
         resolved = Path(artifact_path).resolve()
         job_root = self.jobs_dir.resolve()
-        output_root = self.output_root.resolve()
-        if job_root not in resolved.parents and output_root not in resolved.parents:
+        if job_root not in resolved.parents:
             raise ValueError(
-                "artifact path must stay under the job or output root: "
-                f"{resolved}"
+                f"artifact path must stay under the jobs root: {resolved}"
             )
         self._validate_artifact_name(resolved.name)
 
@@ -192,7 +187,7 @@ class JobManager:
     def output_path(self, output_dir: Optional[str], suffix: str) -> str:
         """Return a placeholder path that submit_job resolves after allocating a job."""
         if output_dir:
-            return str(self._confined_output_path(output_dir) / f"result{suffix}")
+            return self.output_dir_path(output_dir) + f"/result{suffix}"
         return "{job_dir}/result" + suffix
 
     def _start_job(

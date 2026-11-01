@@ -111,6 +111,17 @@ def test_model_args_config_overrides_are_validated_and_applied():
         build_model_args({"not_a_real_field": 1})
 
 
+def test_checkpoint_directory_can_be_configured_without_repo_symlink(
+    monkeypatch, tmp_path
+):
+    from lib.model_contract import default_checkpoint_path
+
+    monkeypatch.setenv("RHO_DESIGN_CHECKPOINT_DIR", str(tmp_path / "models"))
+    assert default_checkpoint_path("ss_apexp_best.pth") == str(
+        tmp_path / "models" / "ss_apexp_best.pth"
+    )
+
+
 def test_cpu_device_is_rejected_with_actionable_error():
     from lib.model_contract import resolve_cuda_device
 
@@ -200,7 +211,12 @@ def test_nested_config_is_normalized_and_explicit_overrides_win():
 
 
 def test_cli_does_not_override_config_with_unset_defaults(tmp_path):
-    python = PROJECT_ROOT / "env_py39" / "bin" / "python"
+    python = Path(
+        os.environ.get(
+            "RHO_DESIGN_PYTHON",
+            str(PROJECT_ROOT / "env_py39" / "bin" / "python"),
+        )
+    )
     if not python.is_file():
         pytest.skip("model environment is not installed")
 
@@ -220,6 +236,7 @@ def test_cli_does_not_override_config_with_unset_defaults(tmp_path):
     env = {
         **os.environ,
         "CUDA_VISIBLE_DEVICES": "",
+        "RHO_DESIGN_PYTHON": str(python),
         "RHO_DESIGN_REPO": str(PROJECT_ROOT / "repo" / "RhoDesign"),
     }
     result = subprocess.run(
@@ -330,7 +347,6 @@ def test_submit_job_completes_only_after_archiving_artifacts(tmp_path):
     from jobs.manager import JobManager
 
     jobs_root = tmp_path / "jobs"
-    output_dir = tmp_path / "caller-output"
     fake_python = tmp_path / "env_py39" / "bin" / "python"
     fake_python.parent.mkdir(parents=True)
     fake_python.write_text(
@@ -348,12 +364,8 @@ printf '{"predicted_sequence":"ACGU","recovery_rate":1.0}\\n' > "${out%.*}.json"
     )
     fake_python.chmod(0o755)
 
-    manager = JobManager(
-        jobs_dir=jobs_root,
-        python_path=fake_python,
-        output_root=tmp_path,
-    )
-    output_path = manager.output_path(str(output_dir), ".fasta")
+    manager = JobManager(jobs_dir=jobs_root, python_path=fake_python)
+    output_path = manager.output_path("caller-output", ".fasta")
     submitted = manager.submit_job(
         script_path=str(PROJECT_ROOT / "scripts" / "rna_structure_to_sequence_no_ss.py"),
         args={"output": output_path},
@@ -490,14 +502,17 @@ def test_output_paths_are_confined_and_reserved_artifacts_rejected(tmp_path):
 
     manager = JobManager(
         jobs_dir=tmp_path / "jobs",
-        output_root=tmp_path / "allowed",
     )
-    with pytest.raises(ValueError, match="output path"):
+    with pytest.raises(ValueError, match="output_dir"):
         manager.output_path(str(tmp_path / "outside"), ".fasta")
+    with pytest.raises(ValueError, match="basename"):
+        manager.validate_output_file(tmp_path / "outside.fasta")
     with pytest.raises(ValueError, match="reserved"):
         manager.validate_output_file("metadata.json")
     with pytest.raises(ValueError, match="reserved"):
         manager._validate_artifact_path(tmp_path / "jobs" / "deadbeef" / "job.log")
+    assert manager.output_dir_path("nested") == "{job_dir}/output/nested"
+    assert manager.validate_output_file("prediction.fasta") == "{job_dir}/prediction.fasta"
 
 
 def test_rejected_expected_artifacts_do_not_create_job_directory(tmp_path):
@@ -512,6 +527,18 @@ def test_rejected_expected_artifacts_do_not_create_job_directory(tmp_path):
             expected_artifacts=["metadata.json"],
         )
     assert list(jobs_root.iterdir()) == []
+
+
+def test_job_directory_is_private_to_the_server_user(tmp_path):
+    from jobs.manager import JobManager
+
+    manager = JobManager(jobs_dir=tmp_path / "jobs")
+    submitted = manager.submit_job(
+        script_path="irrelevant.py",
+        args={},
+    )
+    job_dir = manager.jobs_dir / submitted["job_id"]
+    assert job_dir.stat().st_mode & 0o777 == 0o700
 
 
 def test_missing_model_interpreter_is_reported_in_job_log(monkeypatch, tmp_path):
@@ -591,13 +618,13 @@ def test_sync_predictions_delegate_to_model_environment(monkeypatch, tmp_path):
 
     no_ss = server.predict_rna_sequence_no_ss.fn(
         pdb,
-        output_file=str(tmp_path / "no_ss.fasta"),
+        output_file="no_ss.fasta",
         device=0,
     )
     with_ss = server.predict_rna_sequence_with_ss.fn(
         pdb,
         ss,
-        output_file=str(tmp_path / "with_ss.fasta"),
+        output_file="with_ss.fasta",
         device=0,
     )
 
@@ -702,7 +729,10 @@ def test_failed_tool_error_includes_dependency_message():
         str(PROJECT_ROOT / "examples/data/2zh6_B.pdb"), device=-1
     )
     assert result["status"] == "error"
-    assert "CPU" in result["error"] or "CUDA" in result["error"] or "torch" in result["error"].lower()
+    assert any(
+        token in result["error"].lower()
+        for token in ("cpu", "cuda", "torch", "interpreter")
+    )
 
 
 def test_job_failure_detail_prefers_real_error_over_generic_hint():

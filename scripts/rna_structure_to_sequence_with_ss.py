@@ -33,7 +33,7 @@ try:
     from lib.io import save_fasta, load_numpy, save_json
     from lib.utils import set_random_seeds, seq_recovery_rate, SimpleAlphabet
     from lib.structure import load_structure_and_coords, load_secondary_structure, validate_structure_data
-    from lib.model_contract import build_model_args, load_checkpoint, resolve_cuda_device, run_model_sample, upstream_source_path
+    from lib.model_contract import build_model_args, default_checkpoint_path, load_checkpoint, resolve_cuda_device, run_model_sample, upstream_source_path
     from lib.config import build_effective_config
 except ImportError:
     # Fallback for running directly
@@ -42,14 +42,14 @@ except ImportError:
     save_fasta, load_numpy, save_json = rna_io.save_fasta, rna_io.load_numpy, rna_io.save_json
     from utils import set_random_seeds, seq_recovery_rate, SimpleAlphabet
     from structure import load_structure_and_coords, load_secondary_structure, validate_structure_data
-    from model_contract import build_model_args, load_checkpoint, resolve_cuda_device, run_model_sample, upstream_source_path
+    from model_contract import build_model_args, default_checkpoint_path, load_checkpoint, resolve_cuda_device, run_model_sample, upstream_source_path
     from config import build_effective_config
 
 # ==============================================================================
 # Configuration (extracted from use case)
 # ==============================================================================
 DEFAULT_CONFIG = {
-    "model_checkpoint": "checkpoint/ss_apexp_best.pth",
+    "model_checkpoint": default_checkpoint_path("ss_apexp_best.pth"),
     "device": 0,  # RhoDesign requires CUDA; 0+ selects the device
     "temperature": 1.0,
     "random_seed": 1,

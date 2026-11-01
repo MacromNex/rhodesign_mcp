@@ -63,6 +63,12 @@ OFFICIAL_CHECKPOINT_SHA256 = {
 }
 
 
+def default_checkpoint_path(filename: str) -> str:
+    """Return the configured checkpoint path without requiring a repo symlink."""
+    checkpoint_dir = os.environ.get("RHO_DESIGN_CHECKPOINT_DIR", "checkpoint")
+    return str(Path(checkpoint_dir) / filename)
+
+
 def resolve_cuda_device(
     device_id: int,
     *,

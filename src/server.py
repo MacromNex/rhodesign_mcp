@@ -194,7 +194,7 @@ def predict_rna_sequence_with_ss(
     Args:
         pdb_file: Path to PDB file containing 3D RNA structure
         ss_file: Path to .npy file containing secondary structure contact map
-        output_file: Optional path to save results as FASTA
+        output_file: Optional basename for the FASTA inside the job directory
         device: CUDA device ID (CPU inference is unsupported)
         temperature: Sampling temperature for sequence generation
 
@@ -265,7 +265,7 @@ def predict_rna_sequence_no_ss(
 
     Args:
         pdb_file: Path to PDB file containing 3D RNA structure
-        output_file: Optional path to save results as FASTA
+        output_file: Optional basename for the FASTA inside the job directory
         device: CUDA device ID (CPU inference is unsupported)
         temperature: Sampling temperature for sequence generation
 
@@ -339,7 +339,7 @@ def submit_rna_sequence_prediction_with_ss(
     Args:
         pdb_file: Path to PDB file containing 3D RNA structure
         ss_file: Path to .npy file containing secondary structure contact map
-        output_dir: Directory to save outputs
+        output_dir: Optional relative subdirectory hint inside the job directory
         device: CUDA device ID (CPU inference is unsupported)
         temperature: Sampling temperature for sequence generation
         job_name: Optional name for the job (for easier tracking)
@@ -384,7 +384,7 @@ def submit_rna_sequence_prediction_no_ss(
 
     Args:
         pdb_file: Path to PDB file containing 3D RNA structure
-        output_dir: Directory to save outputs
+        output_dir: Optional relative subdirectory hint inside the job directory
         device: CUDA device ID (CPU inference is unsupported)
         temperature: Sampling temperature for sequence generation
         job_name: Optional name for the job
@@ -427,7 +427,7 @@ def submit_rna_batch_evaluation(
     Args:
         test_dir: Directory containing test PDB files
         ss_dir: Directory containing secondary structure files (.npy)
-        output_dir: Directory to save outputs
+        output_dir: Optional relative subdirectory hint inside the job directory
         max_files: Maximum number of files to process (optional)
         device: CUDA device ID (CPU inference is unsupported)
         job_name: Optional name for the job
@@ -479,7 +479,7 @@ def submit_batch_rna_prediction(
         input_files: List of PDB file paths to process
         prediction_type: Type of prediction ("with_ss" or "no_ss")
         ss_files: List of secondary structure files (required if prediction_type="with_ss")
-        output_dir: Directory to save all outputs
+        output_dir: Optional relative subdirectory hint inside the job directory
         device: CUDA device ID (CPU inference is unsupported)
         temperature: Sampling temperature for all predictions
         job_name: Optional name for the batch job

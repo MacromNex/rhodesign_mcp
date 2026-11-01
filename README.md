@@ -101,12 +101,15 @@ environment:
 ```bash
 export RHO_DESIGN_PYTHON=/absolute/path/to/env_py39/bin/python
 export RHO_DESIGN_REPO=/absolute/path/to/RhoDesign
-export RHO_DESIGN_OUTPUT_ROOT=/absolute/path/to/allowed/outputs
+export RHO_DESIGN_CHECKPOINT_DIR=/absolute/path/to/checkpoints
 ```
 
 `RHO_DESIGN_PYTHON` is used for both synchronous and asynchronous model jobs.
-`RHO_DESIGN_OUTPUT_ROOT` confines caller-supplied output directories and files;
-the default is the project `jobs/` directory.
+`RHO_DESIGN_CHECKPOINT_DIR` supplies the default checkpoint directory without
+requiring a repository symlink.
+All model outputs are written inside a fresh, server-owned job directory.
+`output_file` accepts only a basename; `output_dir` accepts only a relative
+hint. Returned artifact paths always point inside the job directory.
 
 ### Download Model Checkpoints (Required)
 ```bash

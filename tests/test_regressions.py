@@ -962,6 +962,25 @@ def test_integration_runner_unwraps_fastmcp_function_tools():
     assert result["total_files"] == 3
 
 
+def test_integration_runner_writes_reports_outside_repository():
+    from tests.run_integration_tests import default_report_path
+
+    report_path = default_report_path()
+    assert PROJECT_ROOT not in report_path.parents
+    assert report_path.name.startswith("rhodesign_integration_")
+    assert report_path.suffix == ".json"
+
+
+def test_historical_reports_are_removed_from_tracked_tree():
+    report_files = sorted(
+        path.name for path in (PROJECT_ROOT / "reports").iterdir() if path.is_file()
+    )
+    assert report_files == ["README.md"]
+    readme = (PROJECT_ROOT / "reports" / "README.md").read_text()
+    assert "removed on 2026-11-01" in readme
+    assert "withdrawn pass/readiness claims" in readme
+
+
 def test_config_utility_reports_embedded_descriptions():
     from server import get_available_configs
 

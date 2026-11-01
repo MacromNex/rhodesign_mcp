@@ -1,12 +1,13 @@
-# Historical Reports
+# Reports
 
-The Markdown and JSON files in this directory were generated during earlier
-development snapshots. They may contain stale CPU instructions, old checkpoint
-links, placeholder absolute paths, or pass counts from incomplete environments.
-They are retained only as project history and are not current acceptance
-evidence.
+The obsolete development-snapshot reports were removed on 2026-11-01 because
+they contained stale checkpoint links, placeholder absolute paths, incomplete
+environment results, or withdrawn pass/readiness claims.
 
-Use the current `README.md` for operator instructions. The 2026-10-31 real-model
-audit evidence is stored outside the source repository under:
+Current operator instructions are in `README.md`. Current audit evidence is
+stored outside the source repository under:
 
 `/data1024/macromnex/evidence/rhodesign_mcp/artifacts/`
+
+Test commands must write their output outside the tracked tree. New historical
+reports should not be committed here.

@@ -21,6 +21,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 import asyncio
 from datetime import datetime
@@ -52,6 +53,14 @@ except ImportError as e:
 def tool_fn(tool):
     """Unwrap a FastMCP FunctionTool for direct in-process tests."""
     return getattr(tool, "fn", tool)
+
+
+def default_report_path() -> Path:
+    """Return a per-run report path outside the tracked repository."""
+    return (
+        Path(tempfile.gettempdir())
+        / f"rhodesign_integration_{datetime.now().strftime('%Y%m%dT%H%M%S')}.json"
+    )
 
 
 class MCPTestRunner:
@@ -541,10 +550,10 @@ class MCPTestRunner:
         report_file = Path(
             os.environ.get(
                 "RHO_DESIGN_TEST_REPORT",
-                "reports/step7_integration_test_results.json",
+                str(default_report_path()),
             )
         )
-        report_file.parent.mkdir(exist_ok=True)
+        report_file.parent.mkdir(parents=True, exist_ok=True)
         report_file.write_text(report)
 
         # Print summary

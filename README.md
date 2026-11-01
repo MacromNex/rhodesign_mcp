@@ -632,11 +632,12 @@ Once registered, you can use RhoDesign tools directly in Claude Code conversatio
 | Job Management | Confirmed | Submit, status, log, result, cancellation, and artifact checks passed |
 | Error Handling | Confirmed | Protocol, dependency, timeout, and traversal-shaped errors were checked |
 | Batch Processing | Confirmed | Real GPU batch job completed with archived result JSON |
-| Claude Code Integration | Registration confirmed | Configuration restoration was verified byte-for-byte |
+| Client Integration | Confirmed | Claude Code and Gemini CLI completed real scientific tool calls; configs were restored byte-for-byte |
+| Five-fold reproduction | Confirmed | 8,126/8,126 official structures passed; published recovery and perplexity reproduced |
 
 Tests distinguish passed, failed, skipped, and dependency-blocked outcomes. A
 historical "100% pass" claim was not reproducible and has been removed.
-Current audit evidence is stored outside the tracked repository.
+Current 2026-11-01 audit evidence is stored outside the tracked repository.
 
 ### Testing Your Installation
 

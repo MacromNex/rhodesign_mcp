@@ -217,6 +217,7 @@ def predict_rna_sequence_with_ss(
                 "pdb": pdb_file,
                 "ss": ss_file,
                 "output": output_path,
+                "metadata-output": str(Path(output_path).with_suffix(".json")),
                 "device": device,
                 "temperature": temperature,
             },
@@ -285,6 +286,7 @@ def predict_rna_sequence_no_ss(
             args={
                 "pdb": pdb_file,
                 "output": output_path,
+                "metadata-output": str(Path(output_path).with_suffix(".json")),
                 "device": device,
                 "temperature": temperature,
             },
@@ -359,6 +361,7 @@ def submit_rna_sequence_prediction_with_ss(
             "pdb": pdb_file,
             "ss": ss_file,
             "output": output_path,
+            "metadata-output": str(Path(output_path).with_suffix(".json")),
             "device": device,
             "temperature": temperature
         },
@@ -400,6 +403,7 @@ def submit_rna_sequence_prediction_no_ss(
         args={
             "pdb": pdb_file,
             "output": output_path,
+            "metadata-output": str(Path(output_path).with_suffix(".json")),
             "device": device,
             "temperature": temperature
         },

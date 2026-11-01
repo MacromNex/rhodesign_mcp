@@ -63,6 +63,7 @@ def run_structure_to_sequence_no_ss(
     pdb_file: Union[str, Path],
     output_file: Optional[Union[str, Path]] = None,
     config: Optional[Dict[str, Any]] = None,
+    metadata_output: Optional[Union[str, Path]] = None,
     **kwargs
 ) -> Dict[str, Any]:
     """
@@ -200,7 +201,11 @@ def run_structure_to_sequence_no_ss(
             save_fasta(predicted_seq, header, output_path)
 
             result["output_file"] = str(output_path)
-            metadata_path = output_path.with_suffix('.json')
+            metadata_path = (
+                Path(metadata_output)
+                if metadata_output is not None
+                else output_path.with_suffix('.json')
+            )
             save_json(result, metadata_path)
 
             print(f"Results saved to: {output_path}")
@@ -225,6 +230,8 @@ def main():
                       help='Path to PDB file containing 3D structure')
     parser.add_argument('--output', '-o',
                       help='Path to save output FASTA file')
+    parser.add_argument('--metadata-output',
+                      help='Path to save result JSON metadata')
     parser.add_argument('--config', '-c',
                       help='Path to configuration JSON file')
     parser.add_argument('--device', type=int, default=None,
@@ -258,6 +265,7 @@ def main():
         result = run_structure_to_sequence_no_ss(
             pdb_file=args.pdb,
             output_file=args.output,
+            metadata_output=args.metadata_output,
             config=config,
             **config_overrides
         )

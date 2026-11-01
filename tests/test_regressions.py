@@ -353,13 +353,16 @@ def test_submit_job_completes_only_after_archiving_artifacts(tmp_path):
         """#!/bin/sh
 set -eu
 out=""
+metadata=""
 while [ "$#" -gt 0 ]; do
-  if [ "$1" = "--output" ]; then shift; out="$1"; fi
+  case "$1" in
+    --output) shift; out="$1" ;;
+    --metadata-output) shift; metadata="$1" ;;
+  esac
   shift
 done
-mkdir -p "$(dirname "$out")"
 printf '>test\\nACGU\\n' > "$out"
-printf '{"predicted_sequence":"ACGU","recovery_rate":1.0}\\n' > "${out%.*}.json"
+printf '{"predicted_sequence":"ACGU","recovery_rate":1.0,"output_file":"%s"}\\n' "$out" > "$metadata"
 """
     )
     fake_python.chmod(0o755)
@@ -368,7 +371,10 @@ printf '{"predicted_sequence":"ACGU","recovery_rate":1.0}\\n' > "${out%.*}.json"
     output_path = manager.output_path("caller-output", ".fasta")
     submitted = manager.submit_job(
         script_path=str(PROJECT_ROOT / "scripts" / "rna_structure_to_sequence_no_ss.py"),
-        args={"output": output_path},
+        args={
+            "output": output_path,
+            "metadata-output": str(Path(output_path).with_suffix(".json")),
+        },
         expected_artifacts=["result.fasta", "result.json"],
         artifact_paths=[output_path, str(Path(output_path).with_suffix(".json"))],
     )
@@ -384,6 +390,252 @@ printf '{"predicted_sequence":"ACGU","recovery_rate":1.0}\\n' > "${out%.*}.json"
     assert (archived / "result.json").is_file()
     result = manager.get_job_result(job_id)
     assert result["status"] == "success"
+    assert result["result"]["output_file"] == str(archived / "result.fasta")
+    with (archived / "result.json").open("a") as handle:
+        handle.write(" ")
+    tampered = manager.get_job_result(job_id)
+    assert tampered["status"] == "error"
+    assert "hash mismatch" in tampered["error"]
+
+
+def test_artifact_path_replacement_during_execution_is_detected(tmp_path):
+    from jobs.manager import JobManager
+
+    jobs_root = tmp_path / "jobs"
+    target = tmp_path / "attacker-target.fasta"
+    fake_python = tmp_path / "env_py39" / "bin" / "python"
+    fake_python.parent.mkdir(parents=True)
+    fake_python.write_text(
+        """#!/bin/sh
+set -eu
+out=""
+metadata=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --output) shift; out="$1" ;;
+    --metadata-output) shift; metadata="$1" ;;
+  esac
+  shift
+done
+sleep 1
+printf '>test\\nACGU\\n' > "$out"
+printf '{"predicted_sequence":"ACGU","recovery_rate":1.0}\\n' > "$metadata"
+"""
+    )
+    fake_python.chmod(0o755)
+
+    manager = JobManager(jobs_dir=jobs_root, python_path=fake_python)
+    output_path = manager.output_path(None, ".fasta")
+    metadata_path = str(Path(output_path).with_suffix(".json"))
+    submitted = manager.submit_job(
+        script_path=str(PROJECT_ROOT / "scripts" / "rna_structure_to_sequence_no_ss.py"),
+        args={"output": output_path, "metadata-output": metadata_path},
+        expected_artifacts=["result.fasta", "result.json"],
+        artifact_paths=[output_path, metadata_path],
+    )
+    job_id = submitted["job_id"]
+    for _ in range(100):
+        status = manager.get_job_status(job_id)
+        if status["status"] == "running":
+            break
+        time.sleep(0.01)
+    artifact_path = Path(manager._load_metadata(job_id)["artifact_paths"][0])
+    if artifact_path.exists() or artifact_path.is_symlink():
+        artifact_path.unlink()
+    artifact_path.symlink_to(target)
+
+    for _ in range(200):
+        status = manager.get_job_status(job_id)
+        if status["status"] in {"completed", "failed"}:
+            break
+        time.sleep(0.02)
+    assert status["status"] == "failed", status
+    assert "artifact path" in status.get("error", "").lower()
+
+
+def test_json_finalization_does_not_follow_swapped_symlink(monkeypatch, tmp_path):
+    from jobs.manager import JobManager
+
+    jobs_root = tmp_path / "jobs"
+    target = tmp_path / "do-not-touch.json"
+    target.write_text("DO NOT TOUCH\n")
+    fake_python = tmp_path / "env_py39" / "bin" / "python"
+    fake_python.parent.mkdir(parents=True)
+    fake_python.write_text(
+        """#!/bin/sh
+set -eu
+out=""
+metadata=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --output) shift; out="$1" ;;
+    --metadata-output) shift; metadata="$1" ;;
+  esac
+  shift
+done
+printf '>test\\nACGU\\n' > "$out"
+printf '{"predicted_sequence":"ACGU","recovery_rate":1.0}\\n' > "$metadata"
+"""
+    )
+    fake_python.chmod(0o755)
+
+    context = {}
+    original_replace = JobManager._replace_string_mapping
+    swapped = False
+
+    def replace_after_swap(value, mapping):
+        nonlocal swapped
+        if not swapped:
+            for destination in mapping.values():
+                if destination.endswith(".json"):
+                    path = Path(destination)
+                    if path.exists() or path.is_symlink():
+                        path.unlink()
+                    path.symlink_to(target)
+                    swapped = True
+                    break
+        return original_replace(value, mapping)
+
+    monkeypatch.setattr(
+        JobManager, "_replace_string_mapping", staticmethod(replace_after_swap)
+    )
+    manager = JobManager(jobs_dir=jobs_root, python_path=fake_python)
+    output_path = manager.output_path(None, ".fasta")
+    submitted = manager.submit_job(
+        script_path=str(PROJECT_ROOT / "scripts/rna_structure_to_sequence_no_ss.py"),
+        args={
+            "output": output_path,
+            "metadata-output": str(Path(output_path).with_suffix(".json")),
+        },
+        expected_artifacts=["result.fasta", "result.json"],
+        artifact_paths=[output_path, str(Path(output_path).with_suffix(".json"))],
+    )
+    context["job_id"] = submitted["job_id"]
+    for _ in range(200):
+        status = manager.get_job_status(context["job_id"])
+        if status["status"] in {"completed", "failed"}:
+            break
+        time.sleep(0.02)
+
+    assert swapped
+    assert target.read_text() == "DO NOT TOUCH\n"
+
+
+def test_failed_submission_closes_artifact_fds_and_removes_job_dir(tmp_path):
+    from jobs.manager import JobManager
+
+    jobs_root = tmp_path / "jobs"
+    manager = JobManager(jobs_dir=jobs_root)
+    output_path = manager.output_path(None, ".fasta")
+    metadata_path = str(Path(output_path).with_suffix(".json"))
+    before = set(os.listdir("/proc/self/fd"))
+    with pytest.raises(ValueError, match="null"):
+        manager.submit_job(
+            script_path="irrelevant.py",
+            args={
+                "output": output_path,
+                "metadata-output": metadata_path,
+                "bad": "\x00",
+            },
+            expected_artifacts=["result.fasta", "result.json"],
+            artifact_paths=[output_path, metadata_path],
+        )
+    after = set(os.listdir("/proc/self/fd"))
+    assert after - before == set()
+    assert list(jobs_root.iterdir()) == []
+
+
+def test_completed_result_rejects_symlink_without_hash_metadata(tmp_path):
+    from jobs.manager import JobManager
+
+    jobs_root = tmp_path / "jobs"
+    job_dir = jobs_root / "deadbeef"
+    job_dir.mkdir(parents=True)
+    external = tmp_path / "external.json"
+    external.write_text(json.dumps({"predicted_sequence": "ATTACK"}))
+    (job_dir / "result.json").symlink_to(external)
+    (job_dir / "metadata.json").write_text(
+        json.dumps(
+            {
+                "job_id": "deadbeef",
+                "status": "completed",
+                "expected_artifacts": ["result.json"],
+            }
+        )
+    )
+
+    manager = JobManager(jobs_dir=jobs_root)
+    result = manager.get_job_result("deadbeef")
+    assert result["status"] == "error"
+    assert "symlink" in result["error"].lower() or "unsafe" in result["error"].lower()
+
+
+def test_job_log_rejects_symlink(tmp_path):
+    from jobs.manager import JobManager
+
+    jobs_root = tmp_path / "jobs"
+    job_dir = jobs_root / "deadbeef"
+    job_dir.mkdir(parents=True)
+    external = tmp_path / "external.log"
+    external.write_text("secret\n")
+    (job_dir / "job.log").symlink_to(external)
+
+    manager = JobManager(jobs_dir=jobs_root)
+    result = manager.get_job_log("deadbeef")
+    assert result["status"] == "error"
+    assert "symlink" in result["error"].lower() or "unsafe" in result["error"].lower()
+
+
+def test_job_metadata_rejects_symlink(tmp_path):
+    from jobs.manager import JobManager
+
+    jobs_root = tmp_path / "jobs"
+    job_dir = jobs_root / "deadbeef"
+    job_dir.mkdir(parents=True)
+    external = tmp_path / "external.json"
+    external.write_text(
+        json.dumps({"job_id": "deadbeef", "status": "completed"})
+    )
+    (job_dir / "metadata.json").symlink_to(external)
+
+    manager = JobManager(jobs_dir=jobs_root)
+    assert manager.get_job_status("deadbeef")["status"] == "error"
+
+
+def test_metadata_output_preserves_existing_positional_wrapper_arguments():
+    def parameters(path, function_name):
+        tree = ast.parse(path.read_text())
+        function = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == function_name
+        )
+        return [argument.arg for argument in function.args.args]
+
+    no_ss = parameters(
+        SCRIPTS_DIR / "rna_structure_to_sequence_no_ss.py",
+        "run_structure_to_sequence_no_ss",
+    )
+    with_ss = parameters(
+        SCRIPTS_DIR / "rna_structure_to_sequence_with_ss.py",
+        "run_structure_to_sequence_with_ss",
+    )
+    assert no_ss[:4] == ["pdb_file", "output_file", "config", "metadata_output"]
+    assert with_ss[:4] == [
+        "pdb_file",
+        "ss_file",
+        "output_file",
+        "config",
+    ]
+    assert with_ss[4] == "metadata_output"
+
+
+def test_json_output_basename_is_rejected_as_fasta_collision(tmp_path):
+    from jobs.manager import JobManager
+
+    manager = JobManager(jobs_dir=tmp_path / "jobs")
+    with pytest.raises(ValueError, match="json"):
+        manager.validate_output_file("prediction.json")
 
 
 def test_jobs_are_serialized_for_the_exclusive_gpu(tmp_path):

@@ -123,6 +123,9 @@ class JobManager:
             execution_args = self._replace_artifact_values(
                 resolved_args, artifact_fds
             )
+            execution_extra_args = self._replace_artifact_values(
+                resolved_extra_args, artifact_fds
+            )
             metadata = {
                 "job_id": job_id,
                 "job_name": job_name or f"job_{job_id}",
@@ -150,7 +153,7 @@ class JobManager:
                 execution_args,
                 job_dir,
                 archived_names,
-                resolved_extra_args,
+                execution_extra_args,
                 resolved_artifact_paths,
                 artifact_fds,
             )

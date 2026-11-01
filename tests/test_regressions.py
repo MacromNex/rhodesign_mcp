@@ -927,6 +927,107 @@ def test_batch_submission_uses_script_output_dir_flag(monkeypatch, tmp_path):
     assert "output_dir" not in captured["args"]
 
 
+def test_batch_submission_binds_each_record_fasta_to_a_descriptor(
+    monkeypatch, tmp_path
+):
+    import server
+
+    captured = {}
+
+    class FakeJobManager:
+        def output_path(self, output_dir, suffix):
+            return "{job_dir}/output/result" + suffix
+
+        def output_dir_path(self, output_dir):
+            return "{job_dir}/output"
+
+        def submit_job(self, **kwargs):
+            captured.update(kwargs)
+            return {"status": "submitted", "job_id": "deadbeef"}
+
+    monkeypatch.setattr(server, "job_manager", FakeJobManager())
+    inputs = [
+        str(PROJECT_ROOT / "examples/data/2zh6_B.pdb"),
+        str(PROJECT_ROOT / "examples/data/2zh6_B.pdb"),
+    ]
+    result = server.submit_batch_rna_prediction.fn(
+        input_files=inputs,
+        prediction_type="no_ss",
+    )
+    assert result["status"] == "submitted"
+    record_paths = [
+        "{job_dir}/output/0000_2zh6_B.fasta",
+        "{job_dir}/output/0001_2zh6_B.fasta",
+    ]
+    assert captured["artifact_paths"] == [
+        record_paths[0],
+        record_paths[1],
+        "{job_dir}/output/result.json",
+    ]
+    assert captured["expected_artifacts"] == [
+        "0000_2zh6_B.fasta",
+        "0001_2zh6_B.fasta",
+        "result.json",
+    ]
+    extra_args = captured["extra_args"]
+    bound_paths = [
+        extra_args[index + 1]
+        for index, value in enumerate(extra_args)
+        if value == "--record-output"
+    ]
+    assert bound_paths == record_paths
+
+
+def test_batch_artifact_extra_args_are_replaced_with_inherited_fds(tmp_path):
+    from jobs.manager import JobManager
+
+    jobs_root = tmp_path / "jobs"
+    fake_python = tmp_path / "env_py39" / "bin" / "python"
+    fake_python.parent.mkdir(parents=True)
+    fake_python.write_text(
+        """#!/bin/sh
+set -eu
+out=""
+record=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --output) shift; out="$1" ;;
+    --record-output) shift; record="$1" ;;
+  esac
+  shift
+done
+printf '>record\\nACGU\\n' > "$record"
+printf '{"record_output":"%s"}\\n' "$record" > "$out"
+"""
+    )
+    fake_python.chmod(0o755)
+
+    manager = JobManager(jobs_dir=jobs_root, python_path=fake_python)
+    output_path = manager.output_path(None, ".json")
+    record_path = "{job_dir}/output/0000_test.fasta"
+    submitted = manager.submit_job(
+        script_path="irrelevant.py",
+        args={"output": output_path},
+        extra_args=["--record-output", record_path],
+        expected_artifacts=["0000_test.fasta", "result.json"],
+        artifact_paths=[record_path, output_path],
+    )
+    job_id = submitted["job_id"]
+    for _ in range(200):
+        status = manager.get_job_status(job_id)
+        if status["status"] in {"completed", "failed"}:
+            break
+        time.sleep(0.02)
+    assert status["status"] == "completed", status
+    archived = jobs_root / job_id
+    assert (archived / "0000_test.fasta").is_file()
+    result = manager.get_job_result(job_id)
+    assert result["status"] == "success"
+    assert result["result"]["record_output"] == str(
+        archived / "0000_test.fasta"
+    )
+
+
 def test_batch_submission_rejects_comma_containing_paths():
     from server import submit_batch_rna_prediction
 

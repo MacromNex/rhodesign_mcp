@@ -520,6 +520,16 @@ def submit_batch_rna_prediction(
     if prediction_type == "with_ss" and any(not Path(path).is_file() for path in ss_files):
         return {"status": "error", "error": "one or more ss_files do not exist"}
 
+    output_path = job_manager.output_path(output_dir, ".json")
+    output_root = job_manager.output_dir_path(output_dir)
+    record_paths = [
+        f"{output_root}/{index:04d}_{Path(path).stem}.fasta"
+        for index, path in enumerate(input_files)
+    ]
+    record_args = []
+    for record_path in record_paths:
+        record_args.extend(["--record-output", record_path])
+
     # Determine which script to use
     if prediction_type == "with_ss":
         extra_args = [
@@ -529,12 +539,11 @@ def submit_batch_rna_prediction(
             ",".join(ss_files or []),
             "--prediction-type",
             prediction_type,
-        ]
+        ] + record_args
         script_path = "scripts/rna_batch_prediction.py"
-        output_path = job_manager.output_path(output_dir, ".json")
         args = {
             "output": output_path,
-            "output-dir": job_manager.output_dir_path(output_dir),
+            "output-dir": output_root,
             "device": device,
             "temperature": temperature,
         }
@@ -545,11 +554,10 @@ def submit_batch_rna_prediction(
             ",".join(input_files),
             "--prediction-type",
             prediction_type,
-        ]
-        output_path = job_manager.output_path(output_dir, ".json")
+        ] + record_args
         args = {
             "output": output_path,
-            "output-dir": job_manager.output_dir_path(output_dir),
+            "output-dir": output_root,
             "device": device,
             "temperature": temperature,
         }
@@ -558,9 +566,11 @@ def submit_batch_rna_prediction(
         script_path=script_path,
         args=args,
         job_name=job_name or f"batch_{prediction_type}_{len(input_files)}_files",
-        expected_artifacts=["result.json"],
+        expected_artifacts=[
+            Path(path).name for path in record_paths
+        ] + ["result.json"],
         extra_args=extra_args,
-        artifact_paths=[output_path],
+        artifact_paths=record_paths + [output_path],
     )
 
 

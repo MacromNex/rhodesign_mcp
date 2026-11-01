@@ -631,7 +631,7 @@ Once registered, you can use RhoDesign tools directly in Claude Code conversatio
 | MCP Server | Confirmed | All 14 tools registered and discovered over stdio |
 | Job Management | Confirmed | Submit, status, log, result, cancellation, and artifact checks passed |
 | Error Handling | Confirmed | Protocol, dependency, timeout, and traversal-shaped errors were checked |
-| Batch Processing | Confirmed | Real GPU batch job completed with archived result JSON |
+| Batch Processing | Confirmed | Real GPU batch jobs completed with descriptor-bound result JSON and per-record FASTAs |
 | Client Integration | Confirmed | Claude Code and Gemini CLI completed real scientific tool calls; configs were restored byte-for-byte |
 | Five-fold reproduction | Confirmed | 8,126/8,126 official structures passed; published recovery and perplexity reproduced |
 

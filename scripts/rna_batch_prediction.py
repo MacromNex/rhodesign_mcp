@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -35,6 +36,12 @@ def main() -> int:
     parser.add_argument("--prediction-type", choices=["with_ss", "no_ss"], required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--output-dir", required=True)
+    parser.add_argument(
+        "--record-output",
+        action="append",
+        default=[],
+        help="Explicit FASTA output path; repeat once per PDB file",
+    )
     parser.add_argument("--device", type=int, required=True)
     parser.add_argument("--temperature", type=float, required=True)
     args = parser.parse_args()
@@ -52,9 +59,20 @@ def main() -> int:
     if missing:
         print(f"Missing inputs: {missing}", file=sys.stderr)
         return 2
+    if args.record_output and len(args.record_output) != len(pdb_files):
+        print("PDB and record-output counts differ", file=sys.stderr)
+        return 2
 
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
+    record_outputs = (
+        [Path(path) for path in args.record_output]
+        if args.record_output
+        else [
+            output_dir / f"{index:04d}_{path.stem}.fasta"
+            for index, path in enumerate(pdb_files)
+        ]
+    )
     defaults = WITH_SS_DEFAULTS if args.prediction_type == "with_ss" else NO_SS_DEFAULTS
     config = build_effective_config(
         defaults=defaults,
@@ -78,8 +96,8 @@ def main() -> int:
     }
     started = time.time()
     for index, pdb_file in enumerate(pdb_files):
-        stem = f"{index:04d}_{pdb_file.stem}"
-        fasta_path = output_dir / f"{stem}.fasta"
+        fasta_path = record_outputs[index]
+        fasta_path.parent.mkdir(parents=True, exist_ok=True)
         try:
             if args.prediction_type == "with_ss":
                 item = run_structure_to_sequence_with_ss(
@@ -87,12 +105,14 @@ def main() -> int:
                     ss_file=ss_files[index],
                     output_file=fasta_path,
                     config=config,
+                    metadata_output=os.devnull,
                 )
             else:
                 item = run_structure_to_sequence_no_ss(
                     pdb_file=pdb_file,
                     output_file=fasta_path,
                     config=config,
+                    metadata_output=os.devnull,
                 )
             result["records"].append(
                 {

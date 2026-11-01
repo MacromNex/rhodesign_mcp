@@ -36,6 +36,8 @@ try:
     from lib.io import save_fasta, save_json, load_json
     from lib.utils import set_random_seeds, seq_recovery_rate, SimpleAlphabet
     from lib.structure import load_structure_and_coords, load_secondary_structure, validate_structure_data
+    from lib.model_contract import build_model_args, default_checkpoint_path, load_checkpoint, resolve_cuda_device, run_model_sample, upstream_source_path
+    from lib.config import build_effective_config
 except ImportError:
     # Fallback for running directly
     sys.path.insert(0, str(Path(__file__).parent / "lib"))
@@ -43,13 +45,15 @@ except ImportError:
     save_fasta, save_json, load_json = rna_io.save_fasta, rna_io.save_json, rna_io.load_json
     from utils import set_random_seeds, seq_recovery_rate, SimpleAlphabet
     from structure import load_structure_and_coords, load_secondary_structure, validate_structure_data
+    from model_contract import build_model_args, default_checkpoint_path, load_checkpoint, resolve_cuda_device, run_model_sample, upstream_source_path
+    from config import build_effective_config
 
 # ==============================================================================
 # Configuration (extracted from use case)
 # ==============================================================================
 DEFAULT_CONFIG = {
-    "model_checkpoint": "checkpoint/ss_apexp_best.pth",
-    "device": -1,  # -1 for CPU, 0+ for CUDA device
+    "model_checkpoint": default_checkpoint_path("ss_apexp_best.pth"),
+    "device": 0,  # RhoDesign requires CUDA; 0+ selects the device
     "temperature": 1.0,
     "random_seed": 1,
     "max_files": None,  # None for all files
@@ -60,26 +64,6 @@ DEFAULT_CONFIG = {
         "save_individual_results": True
     }
 }
-
-# ==============================================================================
-# Model Arguments Class (simplified from repo)
-# ==============================================================================
-class ModelArgs:
-    """Simplified model arguments for RhoDesign."""
-    def __init__(self):
-        self.encoder_layers = 8
-        self.encoder_attention_heads = 8
-        self.encoder_embed_dim = 512
-        self.encoder_ffn_embed_dim = 2048
-        self.activation_fn = 'gelu'
-        self.dropout = 0.1
-        self.attention_dropout = 0.1
-        self.activation_dropout = 0.0
-        self.max_positions = 1024
-        self.embed_scale = None
-        self.encoder_normalize_before = False
-        self.no_encoder_attn = False
-        self.encoder_learned_pos = False
 
 # ==============================================================================
 # Utility Functions
@@ -96,7 +80,7 @@ def find_matching_files(test_dir: Path, ss_dir: Path, max_files: Optional[int] =
     Returns:
         List of (pdb_path, ss_path) tuples
     """
-    pdb_files = list(test_dir.glob("*.pdb"))
+    pdb_files = sorted(test_dir.glob("*.pdb"))
     matching_pairs = []
 
     for pdb_file in pdb_files:
@@ -123,8 +107,9 @@ def compute_statistics(results: List[Dict]) -> Dict[str, Any]:
     if not results:
         return {}
 
-    recovery_rates = [r["recovery_rate"] for r in results]
-    sequence_lengths = [r["sequence_length"] for r in results]
+    successful_results = [r for r in results if r["success"]]
+    recovery_rates = [r["recovery_rate"] for r in successful_results]
+    sequence_lengths = [r["sequence_length"] for r in successful_results]
     processing_times = [r.get("processing_time", 0) for r in results]
 
     stats = {
@@ -193,7 +178,11 @@ def run_batch_evaluation(
     # Setup configuration
     test_dir = Path(test_dir)
     ss_dir = Path(ss_dir)
-    config = {**DEFAULT_CONFIG, **(config or {}), **kwargs}
+    config = build_effective_config(
+        defaults=DEFAULT_CONFIG,
+        file_config=config,
+        explicit_overrides=kwargs,
+    )
 
     # Set random seeds for reproducibility
     set_random_seeds(config["random_seed"])
@@ -205,13 +194,13 @@ def run_batch_evaluation(
         raise FileNotFoundError(f"Secondary structure directory not found: {ss_dir}")
 
     # Setup device
-    device_id = config["device"]
-    if device_id >= 0 and torch.cuda.is_available():
-        device = torch.device(f'cuda:{device_id}')
-        print(f"Using GPU: {device}")
-    else:
-        device = torch.device('cpu')
-        print("Using CPU")
+    device_id = int(config["device"])
+    device = resolve_cuda_device(
+        device_id,
+        cuda_available=torch.cuda.is_available(),
+        device_count=torch.cuda.device_count(),
+    )
+    print(f"Using GPU: {device}")
 
     # Find matching files
     print("Finding matching PDB and secondary structure files...")
@@ -224,7 +213,7 @@ def run_batch_evaluation(
 
     try:
         # Import RhoDesign modules (lazy loading)
-        repo_path = Path(__file__).parent.parent / "repo" / "RhoDesign" / "src"
+        repo_path = upstream_source_path(Path(__file__).parent.parent)
         if str(repo_path) not in sys.path:
             sys.path.insert(0, str(repo_path))
 
@@ -235,25 +224,24 @@ def run_batch_evaluation(
         print("=" * 50)
 
         # Initialize model components
-        model_args = ModelArgs()
+        model_args = build_model_args(config.get("model_args"))
         alphabet = Alphabet(['A', 'G', 'C', 'U', 'X'])
 
         # Load model
         print("Loading RhoDesign model...")
         model = RhoDesignModel(model_args, alphabet)
-        model = model.to(device)
+        model = model.cuda(device=device_id)
 
         # Load checkpoint
         checkpoint_path = Path(config["model_checkpoint"])
         if not checkpoint_path.exists():
             raise FileNotFoundError(
                 f"Model checkpoint not found: {checkpoint_path}. "
-                f"Please download from Google Drive: "
-                f"https://drive.google.com/drive/folders/1H3Itu6TTfaVErPH50Ly7rmQDxElH3JEz"
+                f"Please download the official archive from "
+                f"https://doi.org/10.5281/zenodo.13892413"
             )
 
-        checkpoint = torch.load(checkpoint_path, map_location=device)
-        model.load_state_dict(checkpoint)
+        load_checkpoint(model, checkpoint_path, device)
         model.eval()
         print(f"Model loaded from: {checkpoint_path}")
 
@@ -287,18 +275,13 @@ def run_batch_evaluation(
 
                 # Run inference
                 with torch.no_grad():
-                    coords_tensor = torch.from_numpy(coords).unsqueeze(0).float().to(device)
-                    ss_tensor = torch.from_numpy(ss_contact_map).unsqueeze(0).float().to(device)
-
-                    # Generate sequence
-                    output = model.generate(
-                        coords_tensor,
-                        ss_tensor,
-                        temperature=config["temperature"]
+                    predicted_seq = run_model_sample(
+                        model,
+                        coords,
+                        device_id,
+                        ss_contact_map=ss_contact_map,
+                        temperature=config["temperature"],
                     )
-
-                    # Decode sequence
-                    predicted_seq = alphabet.decode(output[0].cpu().numpy())
 
                 # Calculate metrics
                 recovery_rate = seq_recovery_rate(original_seq, predicted_seq)
@@ -348,7 +331,7 @@ def run_batch_evaluation(
                 "ss_dir": str(ss_dir),
                 "config": config,
                 "total_files": len(file_pairs),
-                "device": str(device),
+                "device": device,
                 "total_processing_time": total_time
             }
         }
@@ -386,11 +369,11 @@ def main():
                       help='Path to save batch results JSON file')
     parser.add_argument('--config', '-c',
                       help='Path to configuration JSON file')
-    parser.add_argument('--device', type=int, default=DEFAULT_CONFIG["device"],
-                      help='Device ID (-1 for CPU, 0+ for CUDA)')
-    parser.add_argument('--temperature', type=float, default=DEFAULT_CONFIG["temperature"],
-                      help='Sampling temperature')
-    parser.add_argument('--checkpoint', default=DEFAULT_CONFIG["model_checkpoint"],
+    parser.add_argument('--device', type=int, default=None,
+                      help='CUDA device ID (default: 0; CPU inference is unsupported)')
+    parser.add_argument('--temperature', type=float, default=None,
+                      help='Sampling temperature (default: 1.0)')
+    parser.add_argument('--checkpoint', default=None,
                       help='Path to model checkpoint file')
     parser.add_argument('--max_files', type=int,
                       help='Maximum number of files to process (for testing)')
@@ -404,9 +387,13 @@ def main():
 
     # Override with CLI arguments
     config_overrides = {
-        "device": args.device,
-        "temperature": args.temperature,
-        "model_checkpoint": args.checkpoint
+        key: value
+        for key, value in {
+            "device": args.device,
+            "temperature": args.temperature,
+            "model_checkpoint": args.checkpoint,
+        }.items()
+        if value is not None
     }
     if args.max_files:
         config_overrides["max_files"] = args.max_files
@@ -431,12 +418,14 @@ def main():
         if result['output_file']:
             print(f"   Results saved to: {result['output_file']}")
 
-        return result
+        return 0
 
     except Exception as e:
-        print(f"\n❌ Error: {e}")
-        return None
+        print(f"\n❌ Error: {e}", file=sys.stderr)
+        return 1
+
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

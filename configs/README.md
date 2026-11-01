@@ -6,7 +6,7 @@ Configuration files for RhoDesign MCP scripts, extracted from use case parameter
 
 | File | Purpose | Script |
 |------|---------|--------|
-| `default_config.json` | Global defaults for all scripts | All |
+| `default_config.json` | Reference defaults; only pass it via `--config` to apply the supported `model`/`inference` keys | All |
 | `structure_to_sequence_with_ss_config.json` | With secondary structure constraints | `rna_structure_to_sequence_with_ss.py` |
 | `structure_to_sequence_no_ss_config.json` | 3D structure only | `rna_structure_to_sequence_no_ss.py` |
 | `batch_evaluation_config.json` | Batch processing settings | `rna_batch_evaluation.py` |
@@ -20,9 +20,12 @@ Configuration files for RhoDesign MCP scripts, extracted from use case parameter
     "checkpoint": "checkpoint/ss_apexp_best.pth",
     "type": "with_secondary_structure",
     "args": {
-      "encoder_layers": 8,
-      "encoder_attention_heads": 8,
+      "encoder_layers": 3,
+      "encoder_attention_heads": 4,
       "encoder_embed_dim": 512,
+      "decoder_layers": 3,
+      "decoder_attention_heads": 4,
+      "decoder_embed_dim": 512,
       "activation_fn": "gelu",
       "dropout": 0.1
     }
@@ -34,7 +37,7 @@ Configuration files for RhoDesign MCP scripts, extracted from use case parameter
 ```json
 {
   "inference": {
-    "device": -1,           // -1 for CPU, 0+ for CUDA device
+    "device": 0,            // required CUDA device; CPU inference is unsupported
     "temperature": 1.0,     // Sampling temperature
     "random_seed": 1,       // For reproducibility
     "max_sequence_length": 1000
@@ -87,7 +90,7 @@ result = run_structure_to_sequence_with_ss(
     pdb_file="input.pdb",
     ss_file="input.npy",
     config=config,
-    device=0,              # Override: use GPU instead of CPU
+    device=0,              # Select the required CUDA device
     temperature=0.8        # Override: lower temperature
 )
 ```
@@ -108,11 +111,11 @@ The configuration files reference model checkpoints that must be downloaded:
   "model_checkpoints": {
     "with_ss": {
       "path": "checkpoint/ss_apexp_best.pth",
-      "url": "https://drive.google.com/drive/folders/1H3Itu6TTfaVErPH50Ly7rmQDxElH3JEz"
+      "url": "https://doi.org/10.5281/zenodo.13892413"
     },
     "no_ss": {
       "path": "checkpoint/no_ss_apexp_best.pth",
-      "url": "https://drive.google.com/drive/folders/1H3Itu6TTfaVErPH50Ly7rmQDxElH3JEz"
+      "url": "https://doi.org/10.5281/zenodo.13892413"
     }
   }
 }
@@ -142,15 +145,15 @@ Configurations include environment requirements:
 
 1. **Copy a base configuration**:
    ```bash
-   cp configs/structure_to_sequence_with_ss_config.json configs/my_config.json
+   cp configs/structure_to_sequence_with_ss_config.json /tmp/rhodesign_my_config.json
    ```
 
 2. **Modify parameters**:
    ```json
    {
      "inference": {
-       "device": 0,        // Use GPU
-       "temperature": 0.5  // Lower temperature for more conservative predictions
+       "device": 0,
+       "temperature": 0.5
      }
    }
    ```
@@ -158,7 +161,7 @@ Configurations include environment requirements:
 3. **Use with script**:
    ```bash
    python scripts/rna_structure_to_sequence_with_ss.py \
-       --config configs/my_config.json \
+       --config /tmp/rhodesign_my_config.json \
        --pdb my_structure.pdb \
        --ss my_structure.npy
    ```

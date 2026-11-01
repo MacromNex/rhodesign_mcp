@@ -12,7 +12,7 @@ Usage:
 Requirements:
     - Needs to run in the env_py39 environment
     - Requires model checkpoint: checkpoint/ss_apexp_best.pth
-    - GPU recommended (CUDA)
+    - CUDA device required
     - Test data directory with PDB files
     - Secondary structure directory with corresponding .npy files
 
@@ -35,6 +35,10 @@ from tqdm import tqdm
 # Add the repo source directory to the path
 repo_src_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'repo', 'RhoDesign', 'src'))
 sys.path.insert(0, repo_src_path)
+scripts_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'scripts'))
+sys.path.insert(0, scripts_path)
+
+from lib.model_contract import load_checkpoint, resolve_cuda_device
 
 # Set random seeds for reproducibility
 random.seed(1)
@@ -55,7 +59,7 @@ def main():
     parser.add_argument('-t', '--temperature', type=float, default=1e-5,
                       help='Temperature for sampling (lower = more conservative)')
     parser.add_argument('-d', '--device', type=int, default=0,
-                      help='GPU device ID (use -1 for CPU)')
+                      help='CUDA device ID (CPU inference is unsupported)')
     parser.add_argument('--checkpoint', type=str, default='checkpoint/ss_apexp_best.pth',
                       help='Path to model checkpoint')
     parser.add_argument('--max_files', type=int, default=None,
@@ -66,18 +70,18 @@ def main():
     # Check inputs
     if not os.path.exists(args.test_dir):
         print(f"Error: Test directory not found: {args.test_dir}")
-        print("You may need to download the test data from Google Drive")
+        print("Download the official benchmark archive from the documentation")
         return 1
 
     if not os.path.exists(args.ss_dir):
         print(f"Error: Secondary structure directory not found: {args.ss_dir}")
-        print("You may need to download the test data from Google Drive")
+        print("Download the official benchmark archive from the documentation")
         return 1
 
     if not os.path.exists(args.checkpoint):
         print(f"Error: Model checkpoint not found: {args.checkpoint}")
-        print("You may need to download the model checkpoint from Google Drive:")
-        print("https://drive.google.com/drive/folders/1H3Itu6TTfaVErPH50Ly7rmQDxElH3JEz?usp=sharing")
+        print("Download the official model archive from:")
+        print("https://doi.org/10.5281/zenodo.13892413")
         return 1
 
     # Create output directory
@@ -140,13 +144,12 @@ def main():
         model_args = ModelArgs()
         alphabet = Alphabet(['A','G','C','U','X'])
 
-        # Setup device
-        if args.device >= 0 and torch.cuda.is_available():
-            device = torch.device(f'cuda:{args.device}')
-            print(f"Using GPU: {device}")
-        else:
-            device = torch.device('cpu')
-            print("Using CPU")
+        device = torch.device(resolve_cuda_device(
+            args.device,
+            cuda_available=torch.cuda.is_available(),
+            device_count=torch.cuda.device_count(),
+        ))
+        print(f"Using GPU: {device}")
 
         # Load model
         print("Loading RhoDesign model...")
@@ -154,8 +157,7 @@ def main():
         model = model.to(device)
 
         # Load checkpoint
-        checkpoint = torch.load(args.checkpoint, map_location=device)
-        model.load_state_dict(checkpoint)
+        load_checkpoint(model, args.checkpoint, device)
         model.eval()
         print("Model loaded successfully!")
         print()

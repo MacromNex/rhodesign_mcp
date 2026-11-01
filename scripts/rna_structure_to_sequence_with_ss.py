@@ -33,6 +33,8 @@ try:
     from lib.io import save_fasta, load_numpy, save_json
     from lib.utils import set_random_seeds, seq_recovery_rate, SimpleAlphabet
     from lib.structure import load_structure_and_coords, load_secondary_structure, validate_structure_data
+    from lib.model_contract import build_model_args, default_checkpoint_path, load_checkpoint, resolve_cuda_device, run_model_sample, upstream_source_path
+    from lib.config import build_effective_config
 except ImportError:
     # Fallback for running directly
     sys.path.insert(0, str(Path(__file__).parent / "lib"))
@@ -40,43 +42,20 @@ except ImportError:
     save_fasta, load_numpy, save_json = rna_io.save_fasta, rna_io.load_numpy, rna_io.save_json
     from utils import set_random_seeds, seq_recovery_rate, SimpleAlphabet
     from structure import load_structure_and_coords, load_secondary_structure, validate_structure_data
+    from model_contract import build_model_args, default_checkpoint_path, load_checkpoint, resolve_cuda_device, run_model_sample, upstream_source_path
+    from config import build_effective_config
 
 # ==============================================================================
 # Configuration (extracted from use case)
 # ==============================================================================
 DEFAULT_CONFIG = {
-    "model_checkpoint": "checkpoint/ss_apexp_best.pth",
-    "device": -1,  # -1 for CPU, 0+ for CUDA device
+    "model_checkpoint": default_checkpoint_path("ss_apexp_best.pth"),
+    "device": 0,  # RhoDesign requires CUDA; 0+ selects the device
     "temperature": 1.0,
     "random_seed": 1,
     "max_sequence_length": 1000,
-    "model_args": {
-        # These will be loaded from the model or config
-        "d_model": 512,
-        "n_head": 8,
-        "n_layers": 8
-    }
+    "model_args": {}
 }
-
-# ==============================================================================
-# Model Arguments Class (simplified from repo)
-# ==============================================================================
-class ModelArgs:
-    """Simplified model arguments for RhoDesign."""
-    def __init__(self):
-        self.encoder_layers = 8
-        self.encoder_attention_heads = 8
-        self.encoder_embed_dim = 512
-        self.encoder_ffn_embed_dim = 2048
-        self.activation_fn = 'gelu'
-        self.dropout = 0.1
-        self.attention_dropout = 0.1
-        self.activation_dropout = 0.0
-        self.max_positions = 1024
-        self.embed_scale = None
-        self.encoder_normalize_before = False
-        self.no_encoder_attn = False
-        self.encoder_learned_pos = False
 
 # ==============================================================================
 # Core Function (main logic extracted from use case)
@@ -86,6 +65,7 @@ def run_structure_to_sequence_with_ss(
     ss_file: Union[str, Path],
     output_file: Optional[Union[str, Path]] = None,
     config: Optional[Dict[str, Any]] = None,
+    metadata_output: Optional[Union[str, Path]] = None,
     **kwargs
 ) -> Dict[str, Any]:
     """
@@ -117,7 +97,11 @@ def run_structure_to_sequence_with_ss(
     # Setup configuration
     pdb_file = Path(pdb_file)
     ss_file = Path(ss_file)
-    config = {**DEFAULT_CONFIG, **(config or {}), **kwargs}
+    config = build_effective_config(
+        defaults=DEFAULT_CONFIG,
+        file_config=config,
+        explicit_overrides=kwargs,
+    )
 
     # Set random seeds for reproducibility
     set_random_seeds(config["random_seed"])
@@ -129,17 +113,17 @@ def run_structure_to_sequence_with_ss(
         raise FileNotFoundError(f"Secondary structure file not found: {ss_file}")
 
     # Setup device
-    device_id = config["device"]
-    if device_id >= 0 and torch.cuda.is_available():
-        device = torch.device(f'cuda:{device_id}')
-        print(f"Using GPU: {device}")
-    else:
-        device = torch.device('cpu')
-        print("Using CPU")
+    device_id = int(config["device"])
+    device = resolve_cuda_device(
+        device_id,
+        cuda_available=torch.cuda.is_available(),
+        device_count=torch.cuda.device_count(),
+    )
+    print(f"Using GPU: {device}")
 
     try:
         # Import RhoDesign modules (lazy loading)
-        repo_path = Path(__file__).parent.parent / "repo" / "RhoDesign" / "src"
+        repo_path = upstream_source_path(Path(__file__).parent.parent)
         if str(repo_path) not in sys.path:
             sys.path.insert(0, str(repo_path))
 
@@ -150,25 +134,24 @@ def run_structure_to_sequence_with_ss(
         print("=" * 70)
 
         # Initialize model components
-        model_args = ModelArgs()
+        model_args = build_model_args(config.get("model_args"))
         alphabet = Alphabet(['A', 'G', 'C', 'U', 'X'])
 
         # Load model
         print("Loading RhoDesign model...")
         model = RhoDesignModel(model_args, alphabet)
-        model = model.to(device)
+        model = model.cuda(device=device_id)
 
         # Load checkpoint
         checkpoint_path = Path(config["model_checkpoint"])
         if not checkpoint_path.exists():
             raise FileNotFoundError(
                 f"Model checkpoint not found: {checkpoint_path}. "
-                f"Please download from Google Drive: "
-                f"https://drive.google.com/drive/folders/1H3Itu6TTfaVErPH50Ly7rmQDxElH3JEz"
+                f"Please download the official archive from "
+                f"https://doi.org/10.5281/zenodo.13892413"
             )
 
-        checkpoint = torch.load(checkpoint_path, map_location=device)
-        model.load_state_dict(checkpoint)
+        load_checkpoint(model, checkpoint_path, device)
         model.eval()
         print(f"Model loaded from: {checkpoint_path}")
 
@@ -187,19 +170,13 @@ def run_structure_to_sequence_with_ss(
         # Run inference
         print("Generating sequence...")
         with torch.no_grad():
-            # Convert to tensors
-            coords_tensor = torch.from_numpy(coords).unsqueeze(0).float().to(device)
-            ss_tensor = torch.from_numpy(ss_contact_map).unsqueeze(0).float().to(device)
-
-            # Generate sequence
-            output = model.generate(
-                coords_tensor,
-                ss_tensor,
-                temperature=config["temperature"]
+            predicted_seq = run_model_sample(
+                model,
+                coords,
+                device_id,
+                ss_contact_map=ss_contact_map,
+                temperature=config["temperature"],
             )
-
-            # Decode sequence
-            predicted_seq = alphabet.decode(output[0].cpu().numpy())
 
         # Calculate recovery rate
         recovery_rate = seq_recovery_rate(original_seq, predicted_seq)
@@ -218,7 +195,7 @@ def run_structure_to_sequence_with_ss(
                 "ss_file": str(ss_file),
                 "config": config,
                 "sequence_length": len(predicted_seq),
-                "device": str(device)
+                "device": device
             }
         }
 
@@ -231,11 +208,14 @@ def run_structure_to_sequence_with_ss(
             header = f"RhoDesign_prediction_with_SS_recovery_{recovery_rate:.3f}"
             save_fasta(predicted_seq, header, output_path)
 
-            # Save metadata
-            metadata_path = output_path.with_suffix('.json')
-            save_json(result["metadata"], metadata_path)
-
             result["output_file"] = str(output_path)
+            metadata_path = (
+                Path(metadata_output)
+                if metadata_output is not None
+                else output_path.with_suffix('.json')
+            )
+            save_json(result, metadata_path)
+
             print(f"Results saved to: {output_path}")
 
         return result
@@ -260,13 +240,15 @@ def main():
                       help='Path to .npy file containing secondary structure contact map')
     parser.add_argument('--output', '-o',
                       help='Path to save output FASTA file')
+    parser.add_argument('--metadata-output',
+                      help='Path to save result JSON metadata')
     parser.add_argument('--config', '-c',
                       help='Path to configuration JSON file')
-    parser.add_argument('--device', type=int, default=DEFAULT_CONFIG["device"],
-                      help='Device ID (-1 for CPU, 0+ for CUDA)')
-    parser.add_argument('--temperature', type=float, default=DEFAULT_CONFIG["temperature"],
-                      help='Sampling temperature')
-    parser.add_argument('--checkpoint', default=DEFAULT_CONFIG["model_checkpoint"],
+    parser.add_argument('--device', type=int, default=None,
+                      help='CUDA device ID (default: 0; CPU inference is unsupported)')
+    parser.add_argument('--temperature', type=float, default=None,
+                      help='Sampling temperature (default: 1.0)')
+    parser.add_argument('--checkpoint', default=None,
                       help='Path to model checkpoint file')
 
     args = parser.parse_args()
@@ -279,9 +261,13 @@ def main():
 
     # Override with CLI arguments
     config_overrides = {
-        "device": args.device,
-        "temperature": args.temperature,
-        "model_checkpoint": args.checkpoint
+        key: value
+        for key, value in {
+            "device": args.device,
+            "temperature": args.temperature,
+            "model_checkpoint": args.checkpoint,
+        }.items()
+        if value is not None
     }
 
     # Run
@@ -290,6 +276,7 @@ def main():
             pdb_file=args.pdb,
             ss_file=args.ss,
             output_file=args.output,
+            metadata_output=args.metadata_output,
             config=config,
             **config_overrides
         )
@@ -300,12 +287,14 @@ def main():
         if result['output_file']:
             print(f"   Output saved to: {result['output_file']}")
 
-        return result
+        return 0
 
     except Exception as e:
-        print(f"\n❌ Error: {e}")
-        return None
+        print(f"\n❌ Error: {e}", file=sys.stderr)
+        return 1
+
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

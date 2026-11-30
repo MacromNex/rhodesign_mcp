@@ -41,8 +41,10 @@ COPY --chmod=a+rX scripts/ ./scripts/
 COPY --chmod=a+rX configs/ ./configs/
 COPY --chmod=a+rX examples/ ./examples/
 
-RUN mkdir -p /app/jobs /app/results /app/tmp \
-    && chmod a+rwx /app/jobs /app/results /app/tmp
+# src/jobs/manager.py requires jobs/ to be owned by the server user and not
+# group/other-writable, so the server creates /app/jobs itself at startup.
+RUN mkdir -p /app/results /app/tmp \
+    && chmod a+rwx /app /app/results /app/tmp
 
 ENV HOME=/tmp \
     PYTHONUNBUFFERED=1 \

@@ -1,0 +1,24 @@
+{
+  "mcp_name": "rhodesign_mcp",
+  "image": "rhodesign_mcp:latest",
+  "image_size": "10.3GB",
+  "gpu": true,
+  "docker_args": ["--gpus", "all", "--ipc=host"],
+  "docker_volumes": [],
+  "weights_baked": [
+    "/app/checkpoint/ss_apexp_best.pth (from Google Drive checkpoint.tar.gz, id 12Po9i7utgj5GVqilJvpzzf3-H251NlN0, sha256 23992bf5...)",
+    "/app/checkpoint/no_ss_apexp_best.pth (Google Drive id 1QgtijCfvgqFOu1flbBZjXqDLLRGGTT8t, sha256 2302a459...)"
+  ],
+  "smoke_test": {"initialize": "pass", "tools_list": 14,
+                 "sync_call": {"tool": "validate_rna_structure", "result": "pass",
+                               "evidence": "{\"status\": \"success\", \"valid\": true, \"sequence_length\": 34, \"structure_shape\": [34, 7, 3], \"sequence\": \"GGCCCGGGGCGGUUCGAUUCCGCCCUGGGCCACU\"}"},
+                 "async_job": {"tool": "submit_rna_sequence_prediction_with_ss", "result": "fail"},
+                 "model_check": "Upstream repo/RhoDesign/src/inference.py inside the image on GPU with the baked ss_apexp_best.pth: 'sequence: GGCCCGGGGCGGUUCGAUUCCGCCUUGGGCCACC  recovery rate: 0.9411764705882353'"},
+  "known_issues": [
+    "scripts/rna_structure_to_sequence_with_ss.py:64, rna_structure_to_sequence_no_ss.py:63, rna_batch_evaluation.py:67: the simplified ModelArgs lacks decoder_embed_dim (and the gvp_*/decoder_* fields of upstream args_class), so every model tool (predict_rna_sequence_with_ss/no_ss, all submit_* jobs) fails with \"'ModelArgs' object has no attribute 'decoder_embed_dim'\". The image's torch stack and checkpoints are fine: upstream inference.py reproduces recovery 0.94 on 2zh6_B.",
+    "The scripts exit 0 after catching that error, so async jobs report status=completed although the output is an error.",
+    "Local env_py39 never worked: it lacks biotite and torch_scatter and has no checkpoints (checkpoint/ is empty). The image uses one consistent env (python 3.10, torch 2.4.1+cu121, torch_scatter 2.1.2, torch_geometric 2.6.1, biotite 0.39.0); /app/env_py39 is a symlink to /app/env.",
+    "Sync tools run the scripts in-process and print() progress to stdout (non-JSON lines on the MCP stream); MCP clients tolerate it."
+  ],
+  "status": "success"
+}
